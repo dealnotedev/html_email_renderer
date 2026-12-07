@@ -1,0 +1,28 @@
+name: html_email_renderer
+description: Renders HTML email as native Flutter widgets with responsive layouts, text selection, and control over remote images.
+version: 0.1.0
+repository: https://github.com/dealnotedev/html_email_renderer
+issue_tracker: https://github.com/dealnotedev/html_email_renderer/issues
+topics:
+  - html
+  - email
+  - renderer
+  - widget
+
+environment:
+  sdk: ^3.12.2
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  html: ^0.15.5
+
+dev_dependencies:
+  cupertino_ui: ^1.0.2
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  # Flutter's flutter_test pins the compatible leak tracker version.
+  leak_tracker_flutter_testing: any
+  material_ui: ^1.1.1

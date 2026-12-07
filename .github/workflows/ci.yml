@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get --no-example
+      - run: flutter pub get
+        working-directory: example
+      - run: flutter pub get
+        working-directory: packages/html_email_renderer_mime
+      - run: dart format --output=none --set-exit-if-changed lib test example/lib packages/html_email_renderer_mime
+      - run: flutter analyze --no-pub --fatal-infos
+      - run: flutter test --no-pub --exclude-tags 'perf || golden || web'
+      - run: flutter test --no-pub --platform chrome test/web
+      - run: flutter analyze --no-pub --fatal-infos
+        working-directory: packages/html_email_renderer_mime
+      - run: flutter test --no-pub
+        working-directory: packages/html_email_renderer_mime
+      - run: flutter analyze --no-pub --fatal-infos
+        working-directory: example
+      - run: flutter build web --no-pub
+        working-directory: example
