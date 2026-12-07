@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Add Twitch and Google Photos email screenshots to the README and the
+  pub.dev package page.
+
 ## 0.1.0
 
 Initial release of HTML Email Renderer.
