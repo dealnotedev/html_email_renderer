@@ -1,5 +1,8 @@
 # HTML Email Renderer
 
+[![pub.dev](https://img.shields.io/pub/v/html_email_renderer.svg)](https://pub.dev/packages/html_email_renderer)
+[![CI](https://github.com/dealnotedev/html_email_renderer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dealnotedev/html_email_renderer/actions/workflows/ci.yml)
+
 Render decoded HTML and plain-text email bodies as Flutter widgets. Use it in
 an embedded reader, a scrollable message view, or a thread with one sliver per
 message. The package runs without a WebView and supports Android, iOS, Linux,
@@ -11,6 +14,9 @@ macOS, Windows, and the web.
 - Blocks remote images by default. The host app decides whether to load them
   and how to handle external links.
 
+[Try the web demo](https://dealnotedev.github.io/html_email_renderer/) ·
+[API reference](https://pub.dev/documentation/html_email_renderer/latest/)
+
 ## Screenshots
 
 | Twitch notification | Google Photos storage alert |
@@ -21,14 +27,11 @@ macOS, Windows, and the web.
 
 Requires Flutter 3.47.0 or later and Dart 3.12.2 or later within Dart 3.x.
 
-Once the package is available on pub.dev, install it with:
-
 ```sh
 flutter pub add html_email_renderer
 ```
 
-To use it from a local checkout before the pub.dev release, add a path
-dependency pointing to this repository:
+To develop against a local checkout, add a path dependency to it.
 
 ```yaml
 dependencies:
@@ -38,8 +41,7 @@ dependencies:
 
 ## Usage
 
-Use a width-bounded parent. `HtmlEmailView` sizes to the message, so this
-example lets the host manage scrolling, outer spacing, and HTTPS links.
+Place `HtmlEmailView` in a width-bounded parent such as a vertical scroll view.
 
 ```dart
 import 'package:flutter/widgets.dart';
@@ -51,16 +53,10 @@ Widget emailBody(String decodedHtml, void Function(Uri) onExternalLink) {
     child: HtmlEmailView(
       html: decodedHtml,
       config: HtmlRenderConfig(
-        overflow: HtmlOverflowStrategy.fitToWidth,
         links: HtmlLinkCallbacks(
-          onActivate: (link) {
-            if (link.hasFragmentTarget) return false;
-
+          onTap: (link) {
             final uri = link.uri;
-            if (uri == null || uri.scheme != 'https') return false;
-
-            onExternalLink(uri);
-            return true;
+            if (uri != null && uri.scheme == 'https') onExternalLink(uri);
           },
         ),
       ),
@@ -68,6 +64,9 @@ Widget emailBody(String decodedHtml, void Function(Uri) onExternalLink) {
   );
 }
 ```
+
+For link callbacks, remote image consent, and rendering options, see the
+[API guide](doc/api-guide.md).
 
 Use `HtmlEmailScrollView` for a self-scrolling reader or `SliverHtmlEmail`
 inside a `CustomScrollView`. Each supports decoded plain text with a

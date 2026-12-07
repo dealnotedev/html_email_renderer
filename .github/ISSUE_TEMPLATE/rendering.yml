@@ -1,0 +1,34 @@
+name: Rendering issue
+description: Report an email that displays incorrectly in HTML Email Renderer.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use a synthetic or redacted email. Remove recipients, private content, and tracking URLs.
+  - type: textarea
+    id: html
+    attributes:
+      label: Minimal HTML
+      description: Paste the smallest HTML body that reproduces the issue.
+      render: html
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual rendering
+      description: Describe what you expected and what you saw. Include screenshots if helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the package and Flutter versions, platform, and reader width.
+      placeholder: |
+        html_email_renderer version
+        Flutter version
+        Platform
+        Reader width in logical pixels
+    validations:
+      required: true
