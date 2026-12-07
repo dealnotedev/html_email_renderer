@@ -9,6 +9,12 @@ topics:
   - renderer
   - widget
 
+screenshots:
+  - description: Twitch follower notification with a linked avatar and a profile button.
+    path: doc/screenshots/twitch-follower-original.webp
+  - description: Google Photos storage alert with a usage bar and storage buttons.
+    path: doc/screenshots/google-photos-original.webp
+
 environment:
   sdk: ^3.12.2
   flutter: ">=3.47.0"

@@ -11,6 +11,12 @@ macOS, Windows, and the web.
 - Blocks remote images by default. The host app decides whether to load them
   and how to handle external links.
 
+## Screenshots
+
+| Twitch notification | Google Photos storage alert |
+| --- | --- |
+| ![Twitch follower notification showing the original avatar and profile button](https://raw.githubusercontent.com/dealnotedev/html_email_renderer/main/doc/screenshots/twitch-follower-original.webp) | ![Google Photos storage alert showing a usage bar and storage buttons](https://raw.githubusercontent.com/dealnotedev/html_email_renderer/main/doc/screenshots/google-photos-original.webp) |
+
 ## Installation
 
 Requires Flutter 3.47.0 or later and Dart 3.12.2 or later within Dart 3.x.

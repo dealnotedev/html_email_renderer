@@ -8,6 +8,10 @@
 !/doc/
 /doc/*
 !/doc/api-guide.md
+!/doc/screenshots/
+/doc/screenshots/*
+!/doc/screenshots/twitch-follower-original.webp
+!/doc/screenshots/google-photos-original.webp
 !/example/
 /example/*
 !/example/README.md
