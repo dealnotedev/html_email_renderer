@@ -1,6 +1,6 @@
 name: html_email_renderer
 description: Renders HTML email as native Flutter widgets with responsive layouts, text selection, and control over remote images.
-version: 0.1.1
+version: 0.1.2
 repository: https://github.com/dealnotedev/html_email_renderer
 issue_tracker: https://github.com/dealnotedev/html_email_renderer/issues
 topics:

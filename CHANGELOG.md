@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- Preserve fixed-width email content inside narrow containers, including
+  zero-width floats, so text wraps at its intended width.
+- Keep links in visible overflow tappable while respecting clipping and
+  paint order.
+
 ## 0.1.1
 
 - Add Twitch and Google Photos email screenshots to the README and the
