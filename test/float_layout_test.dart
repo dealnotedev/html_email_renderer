@@ -72,6 +72,32 @@ double _height(WidgetTester tester) =>
 
 void main() {
   group('sized floats side by side', () {
+    for (final (width, usedWidth) in [
+      ('0px', 0.0),
+      ('0%', 0.0),
+      ('24px', 24.0),
+    ]) {
+      testWidgets('a $width float keeps its fixed-width content in one line', (
+        tester,
+      ) async {
+        await _pump(
+          tester,
+          '<div style="display:flow-root">'
+          '<div style="float:left;width:$width">'
+          '<div style="width:200px;max-width:200px;margin:0 auto">'
+          'Wideword<br>Second</div></div>'
+          '<p style="margin:0">Beside</p></div>'
+          '<p style="margin:0">After</p>',
+        );
+
+        expect(_word(tester, 'Wideword'), Offset.zero);
+        expect(_word(tester, 'Second'), const Offset(0, 20));
+        expect(_word(tester, 'Beside'), Offset(usedWidth, 0));
+        expect(_word(tester, 'After'), const Offset(0, 40));
+        expect(_height(tester), 60);
+      });
+    }
+
     testWidgets('two 50% floats share the line', (tester) async {
       // Chrome: Alpha@0,0 Bravo@200,0 Charlie@0,20.
       await _pump(

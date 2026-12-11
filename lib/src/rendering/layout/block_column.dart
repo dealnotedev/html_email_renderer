@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../widget/html_ink_overflow.dart';
 import '../html_build_result.dart';
 import 'dry_baseline.dart';
 import 'positioned_box.dart' show cssPaintOrder;
@@ -338,19 +339,22 @@ class RenderCssBlockColumn extends RenderBox
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    final order = _paintOrder;
-    if (order == null) {
-      return defaultHitTestChildren(result, position: position);
-    }
-    for (final child in order.reversed) {
+    final scope = RenderHtmlInkOverflowScope.of(this);
+    bool hitChild(RenderBox child) {
       final data = child.parentData! as _BlockColumnParentData;
-      final hit = result.addWithPaintOffset(
+      return result.addWithPaintOffset(
         offset: data.offset,
         position: position,
         hitTest: (result, transformed) =>
-            child.hitTest(result, position: transformed),
+            child.hitTest(result, position: transformed) ||
+            (scope?.hitTestBlockOverflow(child, result, transformed) ?? false),
       );
-      if (hit) return true;
+    }
+
+    final order = _paintOrder;
+    if (order != null) return order.reversed.any(hitChild);
+    for (var child = lastChild; child != null; child = childBefore(child)) {
+      if (hitChild(child)) return true;
     }
     return false;
   }

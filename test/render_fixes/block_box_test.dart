@@ -7,6 +7,21 @@ import '../support/render_fixes_helpers.dart';
 import '../support/test_images.dart';
 
 void main() {
+  testWidgets('a fixed-width block keeps its width beside a percent margin', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      renderFixHost(
+        '<div style="width:160px;margin-left:20%">Text</div>',
+        width: 400,
+      ),
+    );
+    final view = tester.getRect(find.byType(HtmlEmailView));
+    final text = tester.getRect(find.text('Text'));
+    expect(text.left - view.left, 80);
+    expect(text.width, 160);
+  });
+
   testWidgets('empty block honors CSS height (logo divider)', (tester) async {
     await tester.pumpWidget(
       renderFixHost(

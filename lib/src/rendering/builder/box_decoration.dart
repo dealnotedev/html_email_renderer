@@ -351,6 +351,8 @@ class BoxDecorator {
     final width = declaredWidth == null
         ? null
         : declaredWidth + horizontalBoxExtra;
+    final fixedBlockWidth =
+        width != null && width > 0 && !inline && !fromContainingBlock;
     session.noteFixedWidth(width);
     final declaredMaxWidth = calcSizing
         ? null
@@ -472,18 +474,17 @@ class BoxDecorator {
       result = markBorderBox(result);
       if (margin != null) result = Padding(padding: margin, child: result);
     }
-    if (hasPercentMargin) {
-      // A negative percentage margin on the left or right widens the box
-      // and moves it out, like a fixed one (NegativeHorizontalMargin).
-      result = PercentPadding(
-        fractions: marginFractions,
-        offsets: marginOffsets,
-        functions: marginSides,
-        negativeSides: true,
-        fromContainingBlock: fromContainingBlock,
-        child: result,
-      );
-    }
+    // A negative percentage margin on the left or right widens the box
+    // and moves it out, like a fixed one (NegativeHorizontalMargin).
+    Widget percentMargin(Widget child) => PercentPadding(
+      fractions: marginFractions,
+      offsets: marginOffsets,
+      functions: marginSides,
+      negativeSides: true,
+      fromContainingBlock: fromContainingBlock,
+      child: child,
+    );
+    if (hasPercentMargin && !fixedBlockWidth) result = percentMargin(result);
 
     if (percentWidth != null && percentWidth >= 0) {
       result = maxWidth == null && !percentagePlaceholder
@@ -578,11 +579,31 @@ class BoxDecorator {
       result = Opacity(opacity: opacity, child: result);
     }
 
-    // A block with a constrained width must not be stretched to full width by
-    // the parent flow's `CrossAxisAlignment.stretch`. Wrap it so it keeps its
-    // width, centered for `margin:0 auto` / `text-align:center` / `max-width`
-    // (the common centered-container idiom), otherwise left-aligned.
-    if ((width != null || maxWidth != null) && !inline) {
+    // Lay out a definite-width block at its CSS width before aligning it
+    // within its containing block. A narrower parent constrains the space
+    // available in the flow, but can still show the child's overflow.
+    if (fixedBlockWidth) {
+      final element = session.elementOfStyle(style);
+      final direction = element == null
+          ? style.textDirection
+          : session.cssTables.containerDirectionOf(element, style);
+      result = CssWidthBox(
+        width: style.width,
+        minWidth: style.minWidth,
+        maxWidth: style.maxWidth,
+        fontSize: fontSize,
+        rootFontSize: rootFontSize,
+        extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
+        alignment: blockAlignment(style, useTextAlign: true),
+        overflowAlignment: direction == TextDirection.rtl
+            ? Alignment.topRight
+            : Alignment.topLeft,
+        child: result,
+      );
+      // The containing block supplies the base for percentage margins.
+      if (hasPercentMargin) result = percentMargin(result);
+    } else if ((width != null || maxWidth != null) && !inline) {
+      // A max-width or a zero-width box still needs space to align in.
       result = Align(
         alignment: blockAlignment(
           style,

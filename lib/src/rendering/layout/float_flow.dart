@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
+import '../../widget/html_ink_overflow.dart';
 import 'block_column.dart';
 import 'dry_baseline.dart';
 import 'percent_boxes.dart' show PercentMathSides;
@@ -1288,11 +1289,13 @@ class RenderFloatFlow extends RenderBox
   // over the blocks after it).
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final scope = RenderHtmlInkOverflowScope.of(this);
     bool hitChild(RenderBox box) => result.addWithPaintOffset(
       offset: (box.parentData! as FloatFlowParentData).offset,
       position: position,
       hitTest: (result, transformed) =>
-          box.hitTest(result, position: transformed),
+          box.hitTest(result, position: transformed) ||
+          (scope?.hitTestBlockOverflow(box, result, transformed) ?? false),
     );
     final ordered = _paintOrder;
     if (ordered != null) {

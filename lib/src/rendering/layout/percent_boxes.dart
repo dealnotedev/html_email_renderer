@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../css/css_length.dart';
+import '../../widget/html_ink_overflow.dart';
 
 /// CSS percentage padding: every side is a fraction of the containing
 /// block's width (vertical sides included), plus a fixed [offsets] part for
@@ -889,6 +890,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
     this.extra = 0,
     this.shrinkWrap = false,
     this.alignment = Alignment.topLeft,
+    this.overflowAlignment,
     super.child,
   });
 
@@ -917,6 +919,9 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
   /// Where the sized child sits in the containing block.
   final Alignment alignment;
 
+  /// Optional alignment of a box wider than its containing block.
+  final Alignment? overflowAlignment;
+
   @override
   RenderCssWidthBox createRenderObject(BuildContext context) =>
       RenderCssWidthBox(
@@ -928,6 +933,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
         extra: extra,
         shrinkWrap: shrinkWrap,
         alignment: alignment,
+        overflowAlignment: overflowAlignment,
       );
 
   @override
@@ -943,7 +949,8 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
       ..rootFontSize = rootFontSize
       ..extra = extra
       ..shrinkWrap = shrinkWrap
-      ..alignment = alignment;
+      ..alignment = alignment
+      ..overflowAlignment = overflowAlignment;
   }
 
   @override
@@ -958,7 +965,8 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
 }
 
 /// The render object behind [CssWidthBox].
-class RenderCssWidthBox extends RenderAligningShiftedBox {
+class RenderCssWidthBox extends RenderAligningShiftedBox
+    implements HtmlInkOverflow {
   /// Creates the render object; see [CssWidthBox].
   RenderCssWidthBox({
     this._width,
@@ -968,6 +976,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox {
     required this._rootFontSize,
     this._extra = 0,
     this._shrinkWrap = false,
+    this._overflowAlignment,
     super.alignment = Alignment.topLeft,
     super.child,
   }) : super(textDirection: null);
@@ -979,6 +988,27 @@ class RenderCssWidthBox extends RenderAligningShiftedBox {
   double _rootFontSize;
   double _extra;
   bool _shrinkWrap;
+  Alignment? _overflowAlignment;
+  RenderHtmlInkOverflowScope? _inkScope;
+
+  @override
+  Rect? get inkOverflowRect {
+    final child = this.child;
+    if (_overflowAlignment == null ||
+        child == null ||
+        !child.hasSize ||
+        !hasSize ||
+        child.size.width <= size.width) {
+      return null;
+    }
+    return (child.parentData! as BoxParentData).offset & child.size;
+  }
+
+  set overflowAlignment(Alignment? value) {
+    if (value == _overflowAlignment) return;
+    _overflowAlignment = value;
+    markNeedsLayout();
+  }
 
   /// See [CssWidthBox.shrinkWrap].
   set shrinkWrap(bool value) {
@@ -1102,6 +1132,13 @@ class RenderCssWidthBox extends RenderAligningShiftedBox {
         ),
       );
 
+  Offset _childOffset(Size size, Size childSize) {
+    final alignment = size.width < childSize.width
+        ? _overflowAlignment ?? resolvedAlignment
+        : resolvedAlignment;
+    return alignment.alongOffset((size - childSize) as Offset);
+  }
+
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
     final childConstraints = _childConstraints(constraints);
@@ -1122,8 +1159,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox {
     if (result == null) return null;
     final childSize = child.getDryLayout(childConstraints);
     final size = _size(constraints, childSize);
-    return result +
-        resolvedAlignment.alongOffset((size - childSize) as Offset).dy;
+    return result + _childOffset(size, childSize).dy;
   }
 
   @override
@@ -1132,13 +1168,52 @@ class RenderCssWidthBox extends RenderAligningShiftedBox {
     final childConstraints = _childConstraints(constraints);
     if (child == null) {
       size = constraints.constrain(childConstraints.smallest);
-      return;
+    } else {
+      child.layout(childConstraints, parentUsesSize: true);
+      // The box spans its containing block so the child can be aligned in it
+      // (auto margins, `align`); an overflowing child keeps its used width.
+      size = _size(constraints, child.size);
+      (child.parentData! as BoxParentData).offset = _childOffset(
+        size,
+        child.size,
+      );
     }
-    child.layout(childConstraints, parentUsesSize: true);
-    // The box spans its containing block so the child can be aligned in it
-    // (auto margins, `align`); an overflowing child keeps its used width.
-    size = _size(constraints, child.size);
-    alignChild();
+    if (inkOverflowRect != null) {
+      // An ancestor can be narrower than the painted child (even zero).
+      // The document scope can reach it across that ancestor's bounds.
+      final scope = _inkScope ??= RenderHtmlInkOverflowScope.of(this);
+      scope?.registerBlockOverflow(this);
+    } else {
+      _inkScope?.unregister(this);
+      _inkScope = null;
+    }
+  }
+
+  @override
+  void detach() {
+    _inkScope?.unregister(this);
+    _inkScope = null;
+    super.detach();
+  }
+
+  @override
+  Rect get paintBounds {
+    final bounds = super.paintBounds;
+    final overflow = inkOverflowRect;
+    return overflow == null ? bounds : bounds.expandToInclude(overflow);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (size.contains(position)) {
+      return super.hitTest(result, position: position);
+    }
+    if (inkOverflowRect?.contains(position) == true &&
+        hitTestChildren(result, position: position)) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
+    }
+    return false;
   }
 
   @override

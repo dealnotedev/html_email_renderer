@@ -216,7 +216,7 @@ class FloatLayout {
         ),
       ];
     }
-    if (width.unit == CssLengthUnit.percent && width.value > 0) {
+    if (width.unit == CssLengthUnit.percent && width.value >= 0) {
       // A percentage of the containing block: the float flow gives it that
       // share of the line, so its box fills the share.
       final full = style.merge(
@@ -330,7 +330,7 @@ class FloatLayout {
       fontSize: style.resolvedFontSize,
       rootFontSize: session.rootStyle.resolvedFontSize,
     );
-    if (px == null || !px.isFinite || px <= 0) return null;
+    if (px == null || !px.isFinite || px < 0) return null;
     double positive(CssLength? length) =>
         _px(length, style).clamp(0.0, double.infinity);
     final box = style.boxSizing == CssBoxSizing.borderBox

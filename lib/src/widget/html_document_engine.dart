@@ -784,6 +784,12 @@ class HtmlDocumentEngine {
   Widget presentRoot(HtmlDocumentSession session, Widget root) {
     final config = _inputs!.config;
     final tree = session.tree;
+    // Keep overflow hit testing in the document's coordinates when the
+    // viewport scrolls or transforms it. Its clip stays outside this scope.
+    if (config.zoom != null ||
+        config.overflow == HtmlOverflowStrategy.horizontalScroll) {
+      root = HtmlBlockOverflowScope(child: root);
+    }
     final Widget rendered = switch (config.overflow) {
       HtmlOverflowStrategy.fitToWidth => HtmlInkOverflowClip(
         child: FitToWidth(

@@ -20,6 +20,8 @@ Future<void> _pump(
   String html, {
   List<HtmlElementHandler> handlers = const [],
   bool callbacks = true,
+  HtmlOverflowStrategy overflow = HtmlOverflowStrategy.clip,
+  HtmlZoomConfig? zoom,
 }) => tester.pumpWidget(
   MaterialApp(
     home: Align(
@@ -30,6 +32,8 @@ Future<void> _pump(
           html: html,
           config: HtmlRenderConfig(
             selection: HtmlSelectionConfig(enabled: false),
+            overflow: overflow,
+            zoom: zoom,
             handlers: handlers,
             links: callbacks
                 ? HtmlLinkCallbacks(onTap: _taps.add, onHover: _hovers.add)
@@ -101,6 +105,47 @@ void main() {
   setUp(() {
     _taps.clear();
     _hovers.clear();
+  });
+
+  for (final (mode, overflow, zoom) in [
+    ('clip', HtmlOverflowStrategy.clip, null),
+    ('fit to width', HtmlOverflowStrategy.fitToWidth, null),
+    ('horizontal scroll', HtmlOverflowStrategy.horizontalScroll, null),
+    ('zoom', HtmlOverflowStrategy.clip, const HtmlZoomConfig()),
+  ]) {
+    testWidgets(
+      'a link in a zero-width float follows the overflow clip ($mode)',
+      (tester) async {
+        const url = 'https://example.com/wide';
+        String html(String overflow) =>
+            '<div style="display:flow-root">'
+            '<div style="float:left;width:0;overflow:$overflow">'
+            '<div style="width:200px;margin:0 auto">'
+            '<a href="$url" style="display:block;line-height:20px">Wide link</a>'
+            '</div></div></div>';
+
+        await _pump(tester, html('visible'), overflow: overflow, zoom: zoom);
+        expect(await _tapAt(tester, 120, 10), url);
+
+        await _pump(tester, html('hidden'), overflow: overflow, zoom: zoom);
+        expect(await _tapAt(tester, 120, 10), isNull);
+      },
+    );
+  }
+
+  testWidgets('a link painted over block overflow receives the tap', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      '<div style="width:80px;height:40px">'
+      '<a href="https://example.com/under" style="display:block;width:200px;'
+      'height:30px">Under</a></div>'
+      '<a href="https://example.com/top" style="position:relative;'
+      'display:block;left:100px;top:-40px;width:80px;height:25px;'
+      'background:white">Top</a>',
+    );
+    expect(await _tapAt(tester, 120, 10), 'https://example.com/top');
   });
 
   testWidgets('an inline-block link is not hit in its margins', (tester) async {

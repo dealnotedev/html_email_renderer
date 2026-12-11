@@ -38,11 +38,25 @@ class HtmlInkOverflowScope extends SingleChildRenderObjectWidget {
       RenderHtmlInkOverflowScope();
 }
 
+/// Scopes block overflow hit testing inside a transformed viewport.
+@internal
+class HtmlBlockOverflowScope extends SingleChildRenderObjectWidget {
+  const HtmlBlockOverflowScope({super.key, super.child});
+
+  @override
+  RenderHtmlInkOverflowScope createRenderObject(BuildContext context) =>
+      RenderHtmlInkOverflowScope(extendsInk: false);
+}
+
 /// The render object of [HtmlInkOverflowScope]. Internal.
 @internal
 class RenderHtmlInkOverflowScope extends RenderProxyBox {
+  RenderHtmlInkOverflowScope({this._extendsInk = true});
+
+  final bool _extendsInk;
   final _sources =
       <HtmlInkOverflow, bool Function(BoxHitTestResult, Offset)?>{};
+  final _blockSources = <HtmlInkOverflow>{};
   final _clips = <RenderHtmlInkOverflowClip>{};
 
   /// The nearest scope above [node], or null.
@@ -64,6 +78,7 @@ class RenderHtmlInkOverflowScope extends RenderProxyBox {
     HtmlInkOverflow source, {
     bool Function(BoxHitTestResult, Offset)? hitTestInk,
   }) {
+    if (!_extendsInk) return;
     if (_clippedBelow(source)) {
       unregister(source);
       return;
@@ -75,9 +90,35 @@ class RenderHtmlInkOverflowScope extends RenderProxyBox {
 
   /// Unregisters [source].
   void unregister(HtmlInkOverflow source) {
+    _blockSources.remove(source);
     if (!_sources.containsKey(source)) return;
     _sources.remove(source);
     _changed();
+  }
+
+  /// Registers horizontal block overflow for hit testing in flow paint order.
+  void registerBlockOverflow(HtmlInkOverflow source) {
+    if (_clippedBelow(source)) {
+      _blockSources.remove(source);
+    } else {
+      _blockSources.add(source);
+    }
+  }
+
+  /// Reaches overflow inside [child] after its normal hit test misses, before
+  /// the flow tests the next box behind it.
+  bool hitTestBlockOverflow(
+    RenderBox child,
+    BoxHitTestResult result,
+    Offset position,
+  ) {
+    if (_blockSources.isEmpty) return false;
+    return result.addWithRawTransform(
+      transform: child.getTransformTo(this),
+      position: position,
+      hitTest: (result, local) =>
+          _hitUnreachable(result, local, subtree: child),
+    );
   }
 
   bool _clippedBelow(RenderObject source) {
@@ -182,18 +223,24 @@ extension on RenderHtmlInkOverflowScope {
     BoxHitTestResult result,
     Offset position, {
     bool includeTapBands = false,
+    RenderBox? subtree,
   }) {
-    for (final source in _sources.keys.toList().reversed) {
+    final sources = subtree == null ? _sources.keys : _blockSources;
+    for (final source in sources.toList().reversed) {
       final rect = source.inkOverflowRect;
       if (rect == null || !source.attached) continue;
       final path = <RenderObject>[];
       var below = false;
       for (RenderObject? node = source; node != null; node = node.parent) {
         if (identical(node, this)) {
-          below = true;
+          below = subtree == null;
           break;
         }
         path.add(node);
+        if (identical(node, subtree)) {
+          below = true;
+          break;
+        }
       }
       if (!below) continue;
       final transform = source.getTransformTo(this);
