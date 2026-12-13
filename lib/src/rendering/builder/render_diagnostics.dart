@@ -6,7 +6,7 @@
 library;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show Size;
+import 'package:flutter/painting.dart' show EdgeInsets, Size;
 import 'package:flutter/scheduler.dart';
 
 import '../../analysis/html_render_report.dart';
@@ -14,6 +14,8 @@ import '../../config/html_color_transform.dart';
 import '../../config/html_image_report.dart';
 import '../../parsing/html_content_limit.dart';
 import '../../parsing/html_document_facts.dart';
+import '../layout/layout_nesting.dart';
+import 'build_session.dart';
 
 /// What one message build found out. Internal to the package.
 @internal
@@ -36,6 +38,20 @@ final class RenderDiagnostics {
   /// The limits that changed the build.
   final Set<HtmlContentLimit> limits = {};
 
+  int _tableGridSlotsUsed = 0;
+
+  /// Includes work performed by lazy chunks after the initial plan.
+  void recordLayoutLimits(BuildSession session) {
+    if (session.boxNestingExceeded) limits.add(HtmlContentLimit.boxNesting);
+    if (layoutNestingExceeded(session.owner)) {
+      limits.add(HtmlContentLimit.layoutNesting);
+    }
+    if (session.tableGridLimitExceeded) {
+      limits.add(HtmlContentLimit.tableGridSlots);
+    }
+    _tableGridSlotsUsed = session.tableGridSlotsUsed;
+  }
+
   /// The rejection or the selector-budget exception.
   HtmlContentLimitException? limitException;
 
@@ -54,6 +70,14 @@ final class RenderDiagnostics {
   /// The number of planned chunks for a sliver.
   int? chunkCount;
 
+  final _failedChunks = <int>{};
+  Set<int>? _failedSnapshot = const {};
+
+  /// Keep earlier reports immutable when a later chunk needs a fallback.
+  void recordChunkFailure(int index) {
+    if (_failedChunks.add(index)) _failedSnapshot = null;
+  }
+
   /// The reason the sliver renders the entire message at once.
   HtmlSingleChunkReason? singleChunkReason;
 
@@ -63,10 +87,14 @@ final class RenderDiagnostics {
   /// The width the content needs, under fit-to-width or horizontal scroll.
   double? naturalWidth;
 
+  /// The actual pan range after fitting, split by the overflowing edge.
+  EdgeInsets fitOverflow = EdgeInsets.zero;
+
   /// Records a layout of the fit-to-width box.
-  void fit(double scale, double natural) {
+  void fit(double scale, double natural, EdgeInsets overflow) {
     fitScale = scale;
     naturalWidth = natural;
+    fitOverflow = overflow;
   }
 
   /// The report of this build, laid out at [contentSize] and
@@ -82,8 +110,10 @@ final class RenderDiagnostics {
       contentSize: rendered ? contentSize : null,
       layoutWidth: rendered ? layoutWidth : null,
       fitScale: rendered ? fitScale : 1,
+      fitOverflow: rendered ? fitOverflow : EdgeInsets.zero,
       naturalWidth: rendered ? naturalWidth : null,
       limitsApplied: Set.unmodifiable(limits),
+      tableGridSlotsUsed: _tableGridSlotsUsed,
       limitException: limitException,
       error: error,
       unsupportedFeatures: unsupportedFeatures,
@@ -91,6 +121,7 @@ final class RenderDiagnostics {
       colorDecision: rendered ? colorDecision : null,
       images: rendered ? images : null,
       chunkCount: rendered ? chunkCount : null,
+      failedChunkIndices: _failedSnapshot ??= Set.unmodifiable(_failedChunks),
       singleChunkReason: rendered ? singleChunkReason : null,
       timings: HtmlRenderTimings(
         parse: parse,

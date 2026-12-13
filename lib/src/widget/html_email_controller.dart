@@ -114,6 +114,28 @@ class HtmlFindHighlightStyle {
       '$currentMatchColor)';
 }
 
+/// Requests waiting for a single message to lay out. New requests made by
+/// a callback wait for the next layout.
+@internal
+class HtmlLayoutRequests {
+  var _callbacks = <ValueChanged<bool>>[];
+
+  bool get isEmpty => _callbacks.isEmpty;
+  bool get isNotEmpty => _callbacks.isNotEmpty;
+
+  void add(ValueChanged<bool> callback) => _callbacks.add(callback);
+  void remove(ValueChanged<bool> callback) => _callbacks.remove(callback);
+
+  void finish({required bool laidOut}) {
+    if (_callbacks.isEmpty) return;
+    final callbacks = _callbacks;
+    _callbacks = [];
+    for (final callback in callbacks) {
+      callback(laidOut);
+    }
+  }
+}
+
 /// What an [HtmlEmailController] needs from the view it drives. Internal:
 /// implemented by the state of `HtmlEmailView` (a sliver view can implement
 /// it too).
@@ -145,9 +167,9 @@ abstract interface class HtmlEmailControllerClient {
   /// Whether an initial find may move the viewport to this message.
   bool get revealInitialFind;
 
-  /// Calls [callback] after the frame in which the current build of the
-  /// message is laid out (after this frame when it already is).
-  void whenMessageLaidOut(VoidCallback callback);
+  /// Calls [callback] with true after layout or false if the message is
+  /// cancelled, replaced or disposed before then.
+  void whenMessageLaidOut(ValueChanged<bool> callback);
 
   /// The zoom controller in effect.
   HtmlZoomController get zoomController;
@@ -157,6 +179,7 @@ abstract interface class HtmlEmailControllerClient {
     RenderObject target,
     Rect rect, {
     required HtmlRevealMode mode,
+    double? startFraction,
     Duration duration,
     Curve curve,
   });
@@ -186,6 +209,9 @@ abstract interface class HtmlEmailControllerClient {
 
   /// See [HtmlEmailController.plainText].
   String get plainText;
+
+  /// See [HtmlEmailController.layoutPlainText].
+  String get layoutPlainText;
 
   /// See [HtmlEmailController.loadRemoteImages].
   bool loadRemoteImages({required bool includeTrackers});
@@ -316,16 +342,16 @@ class HtmlEmailController extends ChangeNotifier {
 
   Completer<bool>? _layoutWaiter;
 
-  /// Waits for the current message or its fallback to lay out. Completes
-  /// with false when detached, disposed, or the message changes while waiting.
+  /// Waits for the current message or its fallback to lay out. Returns false
+  /// on cancellation, detachment, disposal or a change of message.
   Future<bool> waitForLayout() {
     final client = _client;
     if (client == null || _disposed) return Future.value(false);
     if (_canRunNow(client)) return Future.value(true);
     if (_layoutWaiter case final pending?) return pending.future;
     final waiter = _layoutWaiter = Completer<bool>();
-    client.whenMessageLaidOut(() {
-      if (identical(_layoutWaiter, waiter)) _completeLayoutWait(true);
+    client.whenMessageLaidOut((laidOut) {
+      if (identical(_layoutWaiter, waiter)) _completeLayoutWait(laidOut);
     });
     return waiter.future;
   }
@@ -373,7 +399,6 @@ class HtmlEmailController extends ChangeNotifier {
   final _findDocument = HtmlFindDocumentIndex();
   int? _indexEpoch;
   int _findRevision = 0;
-  List<FindMatch> _matches = const [];
 
   /// The pending find request and the callers waiting for it.
   ({String query, bool caseSensitive, bool wholeWord})? _pending;
@@ -412,7 +437,7 @@ class HtmlEmailController extends ChangeNotifier {
   /// result. A rebuild of the message runs the find again after its frame,
   /// keeping the current index when it is still valid.
   ///
-  /// Detached, it returns [HtmlFindResult.none].
+  /// Returns [HtmlFindResult.none] when detached or preparation is cancelled.
   Future<HtmlFindResult> find(
     String query, {
     bool caseSensitive = false,
@@ -434,9 +459,15 @@ class HtmlEmailController extends ChangeNotifier {
       final result = _runPending();
       return Future.value(result);
     }
-    final completer = _pendingCompleter ??= Completer<HtmlFindResult>();
-    client.whenMessageLaidOut(() {
-      if (_pending != null) _runPending();
+    if (_pendingCompleter case final pending?) return pending.future;
+    final completer = _pendingCompleter = Completer<HtmlFindResult>();
+    client.whenMessageLaidOut((laidOut) {
+      if (!identical(_pendingCompleter, completer)) return;
+      if (laidOut) {
+        _runPending();
+      } else {
+        _cancelPendingFind();
+      }
     });
     return completer.future;
   }
@@ -502,7 +533,6 @@ class HtmlEmailController extends ChangeNotifier {
         current = _firstVisible(matches, segments);
       }
     }
-    _matches = matches;
     _highlights.update(matches, current);
     final result = HtmlFindResult(
       query: query,
@@ -559,9 +589,9 @@ class HtmlEmailController extends ChangeNotifier {
         }
       }
       if (transform == null) continue;
-      final rect = _matchRect(match);
-      if (rect == null) continue;
-      if (MatrixUtils.transformRect(transform, rect).top + offset >=
+      final bounds = _matchBounds(match);
+      if (bounds == null) continue;
+      if (MatrixUtils.transformRect(transform, bounds.rect).top + offset >=
           top - 0.5) {
         return i;
       }
@@ -569,26 +599,26 @@ class HtmlEmailController extends ChangeNotifier {
     return 0;
   }
 
-  /// The bounds of [match] in the coordinates of its first paragraph.
-  static Rect? _matchRect(FindMatch match) {
+  /// The full match and its logical start in the first paragraph's coordinates.
+  static ({Rect rect, double startX})? _matchBounds(FindMatch match) {
     final paragraph = match.paragraph;
     if (!paragraph.attached || !paragraph.hasSize) return null;
     Rect? rect;
+    double? startX;
     for (final part in match.parts) {
       final inner = part.paragraph;
       if (!inner.attached || !inner.hasSize) continue;
       final transform = identical(inner, paragraph)
           ? null
           : inner.getTransformTo(paragraph);
-      for (final box in inner.getBoxesForSelection(
-        TextSelection(baseOffset: part.start, extentOffset: part.end),
-      )) {
+      for (final box in part.boxes()) {
         var r = box.toRect();
         if (transform != null) r = MatrixUtils.transformRect(transform, r);
+        startX ??= box.direction == TextDirection.rtl ? r.right : r.left;
         rect = rect?.expandToInclude(r) ?? r;
       }
     }
-    return rect;
+    return rect == null ? null : (rect: rect, startX: startX!);
   }
 
   Future<void> _revealCurrent(Duration duration, Curve curve) async {
@@ -620,19 +650,16 @@ class HtmlEmailController extends ChangeNotifier {
       if (match == null || match.parts.isEmpty) return;
       duration = Duration.zero;
     }
-    final paragraph = match.paragraph;
-    final boxes = paragraph.attached && paragraph.hasSize
-        ? paragraph.getBoxesForSelection(
-            TextSelection(baseOffset: match.start, extentOffset: match.end),
-          )
-        : const <TextBox>[];
-    if (boxes.isEmpty) return;
-    // The first line fragment of the match: a match that wraps is
-    // revealed at its start, as Chrome does.
+    final bounds = _matchBounds(match);
+    if (bounds == null) return;
+    final rect = bounds.rect;
     return client.reveal(
-      paragraph,
-      boxes.first.toRect(),
+      match.paragraph,
+      rect,
       mode: HtmlRevealMode.centerIfNeeded,
+      startFraction: rect.width == 0
+          ? 0
+          : (bounds.startX - rect.left) / rect.width,
       duration: duration,
       curve: curve,
     );
@@ -641,16 +668,16 @@ class HtmlEmailController extends ChangeNotifier {
   /// Makes the next match current (after the last, the first), scrolls it
   /// into view and notifies listeners.
   ///
-  /// The match is revealed like Chrome's find: nothing moves when it is
-  /// fully visible; otherwise each enclosing scrollable that does not show
-  /// it whole scrolls it to its centre, clamped to its extent, over
-  /// [duration] with [curve] ([Duration.zero] jumps). This covers the
+  /// Each enclosing scrollable centres the whole match, including any
+  /// wrapped lines, unless it is already fully visible. If a match is too
+  /// wide or tall for the viewport, its beginning takes priority. Movement
+  /// lasts [duration] with [curve] ([Duration.zero] jumps). This covers the
   /// host's vertical scroll views (nested ones too), the scroller of
-  /// `HtmlOverflowStrategy.horizontalScroll`, the block scrollers of
+  /// `HtmlOverflowStrategy.horizontalScroll` or `fitToWidth`, the block scrollers of
   /// `HtmlOverflowStrategy.scrollableBlocks` and the pinch-zoom pan
   /// ([zoom]'s `offsetX` follows). A host's horizontal scrollable around
-  /// the view (a `PageView` of messages) never moves; under
-  /// `HtmlOverflowStrategy.clip` and `fitToWidth`, content the view clips
+  /// the view (a `PageView` of messages) never moves. Under
+  /// `HtmlOverflowStrategy.clip`, content the view clips
   /// sideways is revealed only vertically.
   ///
   /// Without matches it returns [findResult] unchanged.
@@ -669,13 +696,14 @@ class HtmlEmailController extends ChangeNotifier {
   Future<HtmlFindResult> _step(int delta, Duration duration, Curve curve) {
     if (_client == null || _disposed) return Future.value(HtmlFindResult.none);
     final result = _findResult;
-    if (!result.hasMatches || _matches.isEmpty) return Future.value(result);
+    final matches = _highlights.matches;
+    if (!result.hasMatches || matches.isEmpty) return Future.value(result);
     _findRevision++;
-    final count = _matches.length;
+    final count = matches.length;
     final current =
         ((result.currentIndex < 0 ? 0 : result.currentIndex) + delta + count) %
         count;
-    _highlights.update(_matches, current);
+    _highlights.update(matches, current);
     _findResult = HtmlFindResult(
       query: result.query,
       caseSensitive: result.caseSensitive,
@@ -689,20 +717,33 @@ class HtmlEmailController extends ChangeNotifier {
     return _revealCurrent(duration, curve).then((_) => updated);
   }
 
-  /// Removes the find and its highlights; notifies listeners when a find
-  /// was active.
-  void clearFind() {
-    _findRevision++;
+  void _cancelPendingFind() {
     _pending = null;
     final completer = _pendingCompleter;
     _pendingCompleter = null;
     completer?.complete(HtmlFindResult.none);
-    _matches = const [];
+  }
+
+  /// Removes the find and its highlights; notifies listeners when a find
+  /// was active.
+  void clearFind() {
+    _findRevision++;
+    _cancelPendingFind();
     _highlights.update(const [], -1);
     if (_findResult == HtmlFindResult.none) return;
     _findResult = HtmlFindResult.none;
     _notify();
   }
+
+  /// The current search highlight in global logical pixels, one rectangle
+  /// per painted fragment. A wrapped or bidirectional match can have several.
+  ///
+  /// Read this immutable snapshot after layout. It includes the reader's
+  /// pan, zoom and fit transforms. An ancestor viewport can still obscure
+  /// the result. Read again after scrolling to reposition a host overlay.
+  /// Empty without an active match or while its layout is unavailable.
+  List<Rect> get currentMatchRects =>
+      isAttached ? _highlights.currentGlobalRects() : const [];
 
   /// The global rects of the find highlights, every match's and the
   /// current match's (a match that wraps has one rect per line fragment).
@@ -737,7 +778,8 @@ class HtmlEmailController extends ChangeNotifier {
   /// quotes around it) first and is revealed once it is laid out, a frame
   /// or two later. Before the first layout the future completes after the
   /// frame. Navigation only scrolls (and expands quotes): it never calls
-  /// the host or opens a URL. Detached, it returns false.
+  /// the host or opens a URL. Returns false when detached or preparation
+  /// is cancelled.
   Future<bool> scrollToFragment(
     String fragment, {
     Duration duration = Duration.zero,
@@ -796,11 +838,16 @@ class HtmlEmailController extends ChangeNotifier {
   /// is `''`.
   String get plainText => _client?.plainText ?? '';
 
-  /// Copies the full message as [plainText], including any parts of a sliver
-  /// that are outside the viewport. Completes with false when detached or
-  /// when the message has no text. Keeps the scroll position and selection.
-  Future<bool> copyDocumentText() async {
-    final text = plainText;
+  /// Plain text of the full message using the current layout's media queries,
+  /// author colour scheme and user styles. Includes offscreen sliver chunks
+  /// and folded quotes. Falls back to [plainText] before layout.
+  String get layoutPlainText => _client?.layoutPlainText ?? '';
+
+  /// Copies [layoutPlainText] while keeping scroll position and selection.
+  /// Set [useLayout] to false to copy the canonical [plainText] instead.
+  /// Completes with false when detached or when the message has no text.
+  Future<bool> copyDocumentText({bool useLayout = true}) async {
+    final text = useLayout ? layoutPlainText : plainText;
     if (text.isEmpty) return false;
     await Clipboard.setData(ClipboardData(text: text));
     return true;
@@ -838,9 +885,10 @@ class HtmlEmailController extends ChangeNotifier {
   ///
   /// Tracking pixels and spacers stay blocked unless [includeTrackers], also
   /// through later rebuilds of this message; with it they are fetched but
-  /// never displayed. The consent covers every rebuild of the message (a
-  /// theme or width change keeps the images) and is withdrawn when the
-  /// view shows another message.
+  /// never displayed. Consent survives theme and width changes. Changing
+  /// the message, image resolver or base URI withdraws it. An early grant
+  /// during preparation applies to the incoming message only. An opted-in
+  /// `HtmlRenderConfig.fontLoader` uses the same remote resource policy.
   ///
   /// Returns false and changes nothing when detached, when already loaded
   /// or when the resolver has no consenting variant; otherwise it returns
@@ -1077,11 +1125,7 @@ class HtmlEmailController extends ChangeNotifier {
     _findDocument.clear();
     _indexEpoch = null;
     _findRevision++;
-    _pending = null;
-    final completer = _pendingCompleter;
-    _pendingCompleter = null;
-    completer?.complete(HtmlFindResult.none);
-    _matches = const [];
+    _cancelPendingFind();
     _highlights.update(const [], -1);
     final changed = _findResult != HtmlFindResult.none;
     _findResult = HtmlFindResult.none;
@@ -1101,10 +1145,43 @@ class HtmlEmailController extends ChangeNotifier {
   @internal
   void handleSegmentsChanged(Iterable<int> indexes) {
     _findDocument.invalidate(indexes);
+    if (_findResult == HtmlFindResult.none) return;
+    (_changedSegments ??= {}).addAll(indexes);
     _scheduleFindRerun(keepIndex: false);
   }
 
+  Set<int>? _changedSegments;
   bool _keepIndexOnRerun = false;
+
+  bool _refreshSegments(HtmlFindResult result, Set<int> changed) {
+    final Object? client = _client;
+    if (client is! HtmlFindSegmentReader ||
+        _indexEpoch != _client?.messageEpoch ||
+        changed.isEmpty) {
+      return false;
+    }
+    // Changes before a truncated result's last segment cannot affect
+    // the cutoff if the matches keep their positions. At or beyond it,
+    // check the whole result again to detect a change in truncation.
+    if (result.isTruncated &&
+        changed.any((index) => index >= _highlights.matches.last.segment)) {
+      return false;
+    }
+    final segments = <HtmlFindSegment>[];
+    for (final index in changed) {
+      final segment = client.findSegmentAt(index);
+      if (segment == null) return false;
+      segments.add(segment);
+    }
+    final search = _findDocument.search(
+      segments,
+      result.query,
+      caseSensitive: result.caseSensitive,
+      wholeWord: result.wholeWord,
+    );
+    return !search.truncated &&
+        _highlights.refreshSegments(changed, search.matches);
+  }
 
   void _scheduleFindRerun({required bool keepIndex}) {
     if (_findResult == HtmlFindResult.none) return;
@@ -1115,8 +1192,13 @@ class HtmlEmailController extends ChangeNotifier {
       _rerunScheduled = false;
       final keepIndex = _keepIndexOnRerun;
       _keepIndexOnRerun = false;
+      final changed = _changedSegments;
+      _changedSegments = null;
       final result = _findResult;
       if (_disposed || _client == null || result.query.isEmpty) return;
+      if (!keepIndex && changed != null && _refreshSegments(result, changed)) {
+        return;
+      }
       _runFind(
         result.query,
         caseSensitive: result.caseSensitive,
@@ -1171,9 +1253,7 @@ class HtmlEmailController extends ChangeNotifier {
     _cancelCaptures();
     _client = null;
     _suspended = null;
-    final completer = _pendingCompleter;
-    _pendingCompleter = null;
-    completer?.complete(HtmlFindResult.none);
+    _cancelPendingFind();
     _highlights.dispose();
     _contentSize.dispose();
     if (_ownsZoom) _zoom.dispose();

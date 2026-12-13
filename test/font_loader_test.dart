@@ -113,30 +113,40 @@ void main() {
     expect(_width(tester), 28);
   });
 
-  testWidgets('remote fonts enter the loader only after consent', (
-    tester,
-  ) async {
-    final requests = <HtmlFontRequest>[];
-    final controller = HtmlEmailController();
-    addTearDown(controller.dispose);
-    final config = HtmlRenderConfig(
-      fontLoader: (request) async {
-        requests.add(request);
-        return null;
+  for (final scroll in [false, true]) {
+    testWidgets(
+      '${scroll ? 'scroll' : 'box'} loads remote fonts only after consent',
+      (tester) async {
+        final requests = <HtmlFontRequest>[];
+        final controller = HtmlEmailController();
+        addTearDown(controller.dispose);
+        final config = HtmlRenderConfig(
+          fontLoader: (request) async {
+            requests.add(request);
+            return syntheticFont(advance: 2000);
+          },
+        );
+        final html = _html('https://fonts.example.test/font.ttf');
+        await tester.pumpWidget(
+          scroll
+              ? MaterialApp(
+                  home: HtmlEmailScrollView(
+                    html: html,
+                    config: config,
+                    controller: controller,
+                  ),
+                )
+              : _view(html, config, controller: controller),
+        );
+        expect(requests, isEmpty);
+        expect(_width(tester), 28);
+        expect(controller.loadRemoteImages(), isTrue);
+        await _settle(tester);
+        expect(requests.single.kind, HtmlFontSourceKind.remote);
+        expect(_width(tester), closeTo(56, 0.001));
       },
     );
-    await tester.pumpWidget(
-      _view(
-        _html('https://fonts.example.test/font.ttf'),
-        config,
-        controller: controller,
-      ),
-    );
-    expect(requests, isEmpty);
-    expect(controller.loadRemoteImages(), isTrue);
-    await _settle(tester);
-    expect(requests.single.kind, HtmlFontSourceKind.remote);
-  });
+  }
 
   testWidgets('relative fonts use the same URL rewriter as images', (
     tester,

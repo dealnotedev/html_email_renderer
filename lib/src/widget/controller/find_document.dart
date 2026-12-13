@@ -25,6 +25,12 @@ class HtmlFindSegment {
   List<String> modelUnits() => readModel?.call() ?? const [];
 }
 
+/// A lazy view can re-read individual segments after a scroll. Their
+/// offsets are not needed when refreshing an existing highlight.
+abstract interface class HtmlFindSegmentReader {
+  HtmlFindSegment? findSegmentAt(int index);
+}
+
 /// Keeps a find index for each segment while it has the same render root
 /// and invalidates only the segments that changed.
 class HtmlFindDocumentIndex {

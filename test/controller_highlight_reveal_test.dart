@@ -268,9 +268,11 @@ void main() {
     await tester.pump();
     await _find(tester, controller, 'alpha');
     final before = controller.debugHighlightRects.current.single;
+    expect(controller.currentMatchRects.single, before);
     controller.zoom.zoomTo(2);
     await tester.pump();
     final after = controller.debugHighlightRects.current.single;
+    expect(controller.currentMatchRects.single, after);
     expect(after.width, moreOrLessEquals(before.width * 2, epsilon: 0.01));
     expect(after.height, moreOrLessEquals(before.height * 2, epsilon: 0.01));
   });
@@ -318,6 +320,51 @@ void main() {
     await tester.pump();
     expect(scroll.offset, offset);
   });
+
+  testWidgets('a match taller than the reader reveals its first line', (
+    tester,
+  ) async {
+    final query = 'Start ${'word ' * 180}End';
+    await tester.pumpWidget(
+      _list(
+        '<div style="height:800px"></div>'
+        '<p style="width:140px">$query</p>',
+        controller,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect((await _find(tester, controller, query)).matchCount, 1);
+    final viewport = tester.getRect(find.byType(ListView));
+    final first = _textRects(tester, 'Start').single;
+    expect(viewport.intersect(first), first);
+    expect(_textRects(tester, 'End').single.top, greaterThan(viewport.bottom));
+  });
+
+  for (final rtl in [false, true]) {
+    final direction = rtl ? 'rtl' : 'ltr';
+    testWidgets('a wide $direction match reveals its first word', (
+      tester,
+    ) async {
+      final start = rtl ? 'البداية' : 'Start';
+      final end = rtl ? 'النهاية' : 'End';
+      final query = '$start ${(rtl ? 'كلمة ' : 'word ') * 20}$end';
+      await tester.pumpWidget(
+        _list(
+          '<div dir="$direction" style="width:2200px;text-align:right">$query</div>',
+          controller,
+          config: const HtmlRenderConfig(
+            overflow: HtmlOverflowStrategy.horizontalScroll,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect((await _find(tester, controller, query)).matchCount, 1);
+      final viewport = tester.getRect(find.byType(HtmlEmailView));
+      final first = _textRects(tester, start).single;
+      expect(viewport.intersect(first), first);
+      expect(viewport.overlaps(_textRects(tester, end).single), isFalse);
+    });
+  }
 
   testWidgets('the horizontal scroller reveals a match off to the side', (
     tester,

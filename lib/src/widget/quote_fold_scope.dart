@@ -40,6 +40,83 @@ class QuoteFoldHost {
   final ValueChanged<dom.Node>? onNeedsBuildForKey;
   final ValueChanged<dom.Node>? onFoldChangedAt;
 
+  double? _anchorBottom;
+
+  /// A host can open or close several sections above the screen at once.
+  /// Only the lowest one needs to compensate for the combined movement.
+  /// Leave on-screen toggles, active drags and navigation alone.
+  void preserveReadingPosition(
+    BuildContext context, {
+    required bool needsContent,
+  }) {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      return;
+    }
+    final scrollable = Scrollable.maybeOf(context, axis: Axis.vertical);
+    if (scrollable == null || scrollable.axisDirection != AxisDirection.down) {
+      return;
+    }
+    final position = scrollable.position;
+    if (!position.hasContentDimensions || position.isScrollingNotifier.value) {
+      return;
+    }
+    final viewport = scrollable.context.findRenderObject();
+    if (viewport is! RenderBox || !viewport.attached) return;
+    double? bottom() {
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+      return box
+          .localToGlobal(Offset(0, box.size.height), ancestor: viewport)
+          .dy;
+    }
+
+    final before = bottom();
+    if (before == null ||
+        !before.isFinite ||
+        before > 0 ||
+        (_anchorBottom != null && _anchorBottom! >= before)) {
+      return;
+    }
+    _anchorBottom = before;
+    final original = position.pixels;
+    final document = _document;
+    void restore(Duration _) {
+      if (_anchorBottom != before) return;
+      _anchorBottom = null;
+      if (_disposed ||
+          !context.mounted ||
+          !scrollable.mounted ||
+          !viewport.attached ||
+          !identical(_document, document) ||
+          !identical(scrollable.position, position) ||
+          position.pixels != original ||
+          position.isScrollingNotifier.value ||
+          !identical(
+            Scrollable.maybeOf(context, axis: Axis.vertical),
+            scrollable,
+          )) {
+        return;
+      }
+      final after = bottom();
+      if (after == null || !after.isFinite) return;
+      final target = (original + after - before).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((target - original).abs() > .5) position.jumpTo(target);
+    }
+
+    // Slivers request their first content build at the end of this frame.
+    if (needsContent && onNeedsBuildForKey != null) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        SchedulerBinding.instance.addPostFrameCallback(restore);
+      });
+    } else {
+      SchedulerBinding.instance.addPostFrameCallback(restore);
+    }
+  }
+
   /// Builds the message again (the view schedules it safely).
   final VoidCallback onNeedsBuild;
 
@@ -199,6 +276,7 @@ class QuoteFoldHost {
   /// Forgets the message: a new one is shown. The controller learns its
   /// sections after the next frame (none when it does not render).
   void reset() {
+    _anchorBottom = null;
     _document = null;
     _built.clear();
     _cacheKey = null;

@@ -14,6 +14,7 @@ import '../accessibility/tap_target_bands.dart';
 import '../analysis/html_document_insets.dart';
 import '../analysis/html_render_report.dart';
 import '../analysis/html_plain_text.dart' show extractHtmlPlainText;
+import '../analysis/inline_css_diagnostics.dart';
 import '../analysis/media_breakpoints.dart';
 import '../config/html_email_localizations.dart';
 import '../config/html_image_info.dart' show HtmlBlockedImagePlaceholder;
@@ -33,7 +34,6 @@ import '../preparation/prewarmed_cascade.dart';
 import '../rendering/builder/fragment_registry.dart';
 import '../rendering/builder/root_chunks.dart';
 import '../rendering/builder/render_diagnostics.dart';
-import '../rendering/layout/layout_nesting.dart' show layoutNestingExceeded;
 import '../rendering/fragment_targets.dart';
 import '../rendering/link_detector.dart' show DefaultHtmlLinkDetector;
 import '../rendering/layout/chunk_fill.dart';
@@ -186,6 +186,8 @@ class SliverHtmlEmail extends StatefulWidget {
 
   /// Renders the message [future] completes with, showing
   /// [placeholderBuilder] meanwhile; see `HtmlEmailView.future`.
+  /// The sliver listens as soon as it is mounted, even offscreen. A failure
+  /// is reported when the message is first needed for layout.
   const SliverHtmlEmail.future({
     super.key,
     required Future<PreparedHtmlEmail> this.future,
@@ -271,6 +273,16 @@ class SliverHtmlEmail extends StatefulWidget {
   /// The count of lazy find models that differed from their rendered text.
   @visibleForTesting
   static int debugFindModelMismatches = 0;
+
+  /// Number of segments handed to an initial search or a refresh.
+  @visibleForTesting
+  static int get debugFindSegmentsRead => _findSegmentsRead;
+  static int _findSegmentsRead = 0;
+
+  /// Chunk reads while estimating the extent after the viewport.
+  @visibleForTesting
+  static int get debugTailChunksRead => _tailChunksRead;
+  static int _tailChunksRead = 0;
 
   /// The number of chunks of the last plan made by any sliver (1 for a
   /// message built as one chunk).
@@ -735,18 +747,50 @@ class _Plan {
     } else {
       _knownExtent -= previous;
     }
+    // At the very end of the list Flutter can skip the estimate. A
+    // newly measured chunk can then still belong to the cached tail.
+    if (index >= _tailStart) {
+      if (previous == null) _tailWeight -= plan.leaves[index].weight + 1;
+      _tailExtent += extent - (previous ?? 0);
+    }
     extents[index] = extent;
     _knownExtent += extent;
   }
 
   bool get widthDependent => session?.widthDependent ?? true;
 
-  /// The estimated extent of chunk [index]: its laid-out extent, or its
-  /// content's share of the laid-out chunks' extent.
-  double estimateOf(int index) {
-    final known = extents[index];
-    if (known != null) return known;
-    return (plan.leaves[index].weight + 1) * _perWeight;
+  // The tail after the laid-out children. Only chunks crossing its
+  // boundary change the sums on a normal scroll. Keep measured pixels
+  // and unmeasured weight separate as the estimated scale keeps changing.
+  late int _tailStart = plan.leaves.length;
+  double _tailExtent = 0;
+  int _tailWeight = 0;
+
+  double estimateTail(int from) {
+    final count = plan.leaves.length;
+    if (from - _tailStart > count - from) {
+      // A jump near the bottom is cheaper to count from the end.
+      _tailStart = count;
+      _tailExtent = 0;
+      _tailWeight = 0;
+    }
+    final sign = from < _tailStart ? 1 : -1;
+    final start = math.min(from, _tailStart);
+    final end = math.max(from, _tailStart);
+    assert(() {
+      SliverHtmlEmail._tailChunksRead += end - start;
+      return true;
+    }());
+    for (var i = start; i < end; i++) {
+      final measured = extents[i];
+      if (measured == null) {
+        _tailWeight += sign * (plan.leaves[i].weight + 1);
+      } else {
+        _tailExtent += sign * measured;
+      }
+    }
+    _tailStart = from;
+    return math.max(0.0, _tailExtent) + _tailWeight * _perWeight;
   }
 
   double get _perWeight =>
@@ -779,7 +823,10 @@ class _Plan {
 
 class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     with WidgetsBindingObserver
-    implements HtmlSliverChunkAccess, HtmlEmailControllerClient {
+    implements
+        HtmlSliverChunkAccess,
+        HtmlEmailControllerClient,
+        HtmlFindSegmentReader {
   late final _engine = HtmlDocumentEngine(
     config: () => _effectiveConfig,
     mounted: () => mounted,
@@ -796,6 +843,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     double width,
     HtmlMediaSignature media,
     bool widthDependent,
+    double? collapsedBorderDensity,
     HtmlSingleChunkReason reason,
   })?
   _whole;
@@ -812,6 +860,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     _engine.quoteFoldHost = _quotes;
     _engine.imageResolverOverride = () => _consent.resolver;
     _listenToQuotes();
+    _updateSource();
     widget.controller?.attach(this);
   }
 
@@ -859,7 +908,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       _quotes.reset();
       _ownQuotes?.reset();
       _ownZoom?.reset();
-      _cancelLayoutRequests();
+      _layoutRequests.finish(laidOut: false);
       _lastDocument = null;
       _plainCache = null;
       _laidOutForController = false;
@@ -868,8 +917,12 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       _lastRenderReport = null;
       _parseTime = Duration.zero;
       _engine.newMessage();
+      _updateSource();
       _completedCascades.clear();
       _epoch++;
+    } else if (_consent.updatePolicy(oldConfig, config)) {
+      _consentReplan = false;
+      widget.controller?.handleImagesChanged();
     }
   }
 
@@ -890,7 +943,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
   @override
   void dispose() {
     widget.controller?.detach(this);
-    _cancelLayoutRequests();
+    _layoutRequests.finish(laidOut: false);
     _consent.dispose();
     _leadingEntry?.dispose();
     _trailingEntry?.dispose();
@@ -939,15 +992,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
 
   // Controller client.
 
-  final _layoutRequests = <VoidCallback>[];
-
-  void _cancelLayoutRequests() {
-    final requests = List<VoidCallback>.of(_layoutRequests);
-    _layoutRequests.clear();
-    for (final request in requests) {
-      request();
-    }
-  }
+  final _layoutRequests = HtmlLayoutRequests();
 
   final _revealScrollables = HtmlRevealScrollables();
   final _findLayer = GlobalKey();
@@ -990,7 +1035,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       return;
     }
     _quotePlanRequested = true;
-    whenMessageLaidOut(() => _quotePlanRequested = false);
+    whenMessageLaidOut((_) => _quotePlanRequested = false);
   }
 
   void _syncQuoteModels() {
@@ -1023,13 +1068,19 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     _deliverLayout();
   }
 
+  int _foldGeneration = 0;
+
   void _requestFoldChunk(dom.Node key) {
     final current = _plan;
     SchedulerBinding.instance
       ..addPostFrameCallback((_) {
         if (!mounted || !identical(current, _plan)) return;
         if (current == null || current.builder == null) {
-          rebuildChunks();
+          // This is the same message. Treating the first expansion as a
+          // new message corrects the offset by its entire added height,
+          // scrolling the toggle the reader just tapped off screen.
+          _engine.invalidate();
+          setState(() => _foldGeneration++);
           return;
         }
         final index = current.plan.chunkIndexOf(key);
@@ -1085,16 +1136,15 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final limit = session.resolver.matchLimitReached;
     diagnostics
       ..nodeCount = parsed.facts.nodeCount
-      ..unsupportedFeatures = parsed.facts.unsupportedFeatures
+      ..unsupportedFeatures = InlineCssDiagnostics.forDocument(parsed)
       ..colorDecision = _engine.colorDecision
       ..limitException = limit
       ..limits.addAll([
         ...parsed.limits.applied,
         if (session.withoutAuthorCss || limit != null)
           HtmlContentLimit.selectorBudget,
-        if (tree.session.boxNestingExceeded) HtmlContentLimit.boxNesting,
-        if (layoutNestingExceeded(tree)) HtmlContentLimit.layoutNesting,
-      ]);
+      ])
+      ..recordLayoutLimits(tree.session);
   }
 
   void _recordFailure(HtmlDocumentFailure failure) {
@@ -1116,6 +1166,11 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final callback = widget.config.onRenderReport;
     final diagnostics = _diagnostics;
     if (callback == null || diagnostics == null) return;
+    final plan = _plan;
+    if (plan != null && plan.builder != null) {
+      // A lazy plan predates the actual layout of its tables and boxes.
+      diagnostics.recordLayoutLimits(plan.session!.tree.session);
+    }
     diagnostics.layout ??= _layoutTime;
     final report = diagnostics.report(
       contentSize: size,
@@ -1156,32 +1211,11 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       final box = chunkBox(0);
       return box == null ? const [] : [HtmlFindSegment(index: 0, root: box)];
     }
-    final session = plan.session;
     final segments = <HtmlFindSegment>[];
     final perWeight = plan._perWeight;
     var top = 0.0;
     for (var index = 0; index < plan.plan.length; index++) {
-      segments.add(
-        HtmlFindSegment(
-          index: index,
-          root: chunkBox(index),
-          estimatedTop: top,
-          cachedModel: plan.findModels[index],
-          onModelMismatch: () {
-            if (plan.modelMismatches.add(index)) {
-              SliverHtmlEmail.debugFindModelMismatches++;
-            }
-          },
-          readModel: session == null
-              ? null
-              : () => plan.findModels.putIfAbsent(index, () {
-                  final model = HtmlSliverFindModel(session.tree.session);
-                  return plan.builder == null
-                      ? model.body(session.parsed.root)
-                      : model.leaf(plan.plan.leaves[index]);
-                }),
-        ),
-      );
+      segments.add(_segment(plan, index, top));
       if (plan.builder != null) {
         top +=
             plan.extents[index] ??
@@ -1189,6 +1223,40 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       }
     }
     return segments;
+  }
+
+  @override
+  HtmlFindSegment? findSegmentAt(int index) {
+    final plan = _plan;
+    if (plan == null || index < 0 || index >= plan.plan.length) return null;
+    return _segment(plan, index, null);
+  }
+
+  HtmlFindSegment _segment(_Plan plan, int index, double? top) {
+    assert(() {
+      SliverHtmlEmail._findSegmentsRead++;
+      return true;
+    }());
+    final session = plan.session;
+    return HtmlFindSegment(
+      index: index,
+      root: chunkBox(index),
+      estimatedTop: top,
+      cachedModel: plan.findModels[index],
+      onModelMismatch: () {
+        if (plan.modelMismatches.add(index)) {
+          SliverHtmlEmail.debugFindModelMismatches++;
+        }
+      },
+      readModel: session == null
+          ? null
+          : () => plan.findModels.putIfAbsent(index, () {
+              final model = HtmlSliverFindModel(session.tree.session);
+              return plan.builder == null
+                  ? model.body(session.parsed.root)
+                  : model.leaf(plan.plan.leaves[index]);
+            }),
+    );
   }
 
   @override
@@ -1213,7 +1281,11 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
   }
 
   @override
-  void whenMessageLaidOut(VoidCallback callback) {
+  void whenMessageLaidOut(ValueChanged<bool> callback) {
+    if (_source?.isCancelled == true) {
+      callback(false);
+      return;
+    }
     _layoutRequests.add(callback);
     if (_laidOutForController) {
       _deliverLayout();
@@ -1238,11 +1310,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       ..addPostFrameCallback((_) {
         _deliveryScheduled = false;
         if (!mounted || !_laidOutForController) return;
-        final callbacks = List<VoidCallback>.of(_layoutRequests);
-        _layoutRequests.clear();
-        for (final callback in callbacks) {
-          callback();
-        }
+        _layoutRequests.finish(laidOut: true);
         final sliver = _sliver;
         final extent = sliver?.geometry?.scrollExtent;
         if (sliver == null || !sliver._reached || extent == null) return;
@@ -1273,11 +1341,13 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     RenderObject target,
     Rect rect, {
     required HtmlRevealMode mode,
+    double? startFraction,
     Duration duration = Duration.zero,
     Curve curve = Curves.easeInOut,
   }) => revealRect(
     target: target,
     rect: rect,
+    startFraction: startFraction,
     viewRoot: _messageRenderObject ?? target,
     scrollables: _revealScrollables.byRenderObject(context),
     mode: mode,
@@ -1322,10 +1392,10 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         widget.prepared,
         widget.future,
       );
-      final ready = Completer<void>();
+      final ready = Completer<bool>();
       whenMessageLaidOut(ready.complete);
-      await ready.future;
-      if (!mounted ||
+      if (!await ready.future ||
+          !mounted ||
           source !=
               (widget.html, widget._plain, widget.prepared, widget.future)) {
         return false;
@@ -1387,6 +1457,11 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     ];
     return chunks.isEmpty ? null : chunks.join();
   }
+
+  @override
+  String get layoutPlainText => widget._plain != null || _failure() != null
+      ? plainText
+      : _engine.layoutPlainText ?? plainText;
 
   @override
   String get plainText {
@@ -1473,7 +1548,10 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
                 )));
     _consent.grant(resolver, includeTrackers: includeTrackers);
     plan?.session?.tree.session.imageResolverOverride = resolver.forDocument();
-    if (rebuild) {
+    final fontAliasesChanged =
+        config.fontLoader != null &&
+        _engine.refreshFontPolicy(config.copyWith(imageResolver: resolver));
+    if (rebuild || fontAliasesChanged) {
       _consentReplan = true;
       rebuildChunks();
     } else if (ready) {
@@ -1508,7 +1586,9 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
   HtmlRenderConfig get _effectiveConfig {
     final config = widget.config;
     final resolver = _consent.resolver;
-    return resolver != null && _consentReplan
+    // Font sessions also consult the resolver when a document opens after
+    // an early grant or a loaded font triggers a fresh layout.
+    return resolver != null && (_consentReplan || config.fontLoader != null)
         ? config.copyWith(imageResolver: resolver)
         : config;
   }
@@ -1534,7 +1614,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     if (!isMessageLaidOut) {
       // Futures without a completed message return immediately.
       if (widget.future != null && document == null) return false;
-      final ready = Completer<void>();
+      final ready = Completer<bool>();
       final complete = ready.complete;
       whenMessageLaidOut(complete);
       try {
@@ -1608,8 +1688,22 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
 
   // --- Source ---
 
+  HtmlEmailSourceLoader get _loader =>
+      _source ??= HtmlEmailSourceLoader(onChanged: _sourceChanged);
+
+  // A caller-supplied future is already running, even when this sliver is
+  // far outside the viewport. Listen now and keep our own preparation lazy.
+  void _updateSource() {
+    if (widget.future case final future?) {
+      _loader.useFuture(future);
+    } else {
+      _source?.clear();
+    }
+  }
+
   void _sourceChanged() {
     if (!mounted) return;
+    if (_source?.isCancelled == true) _layoutRequests.finish(laidOut: false);
     setState(() => _epoch++);
   }
 
@@ -1617,19 +1711,12 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
   ParsedEmail? _document(BuildContext context, double width) {
     final config = widget.config;
     if (widget._plain case final source?) {
-      _source?.clear();
       return _parsePlainText(source);
     }
-    if (widget.prepared != null || widget.future != null) {
-      final source = _source ??= HtmlEmailSourceLoader(
-        onChanged: _sourceChanged,
-      );
-      if (widget.prepared case final prepared?) {
-        source.usePrepared(prepared);
-      } else {
-        source.useFuture(widget.future!);
-      }
-      return source.email;
+    if (widget.future != null) return _loader.email;
+    if (widget.prepared case final prepared?) {
+      _loader.usePrepared(prepared);
+      return prepared.email;
     }
     final html = widget.html!;
     final key = backgroundPreparationKey(html, config);
@@ -1638,10 +1725,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     // message already parsed, or prepared, stays.
     if (_source?.holdsReady(key) ?? false) return _source!.email;
     if (preparesInBackground(html, config) && !_engine.hasParsed(html)) {
-      final source = _source ??= HtmlEmailSourceLoader(
-        onChanged: _sourceChanged,
-      );
-      source.prepareInBackground(
+      _loader.prepareInBackground(
         key,
         html,
         config: config,
@@ -1652,7 +1736,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         ),
         timeout: config.preparation!.timeout,
       );
-      return source.email;
+      return _loader.email;
     }
     _source?.clear();
     return _engine.parse(html);
@@ -1917,6 +2001,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     widget.keepAlive,
     widget.estimatedExtent,
     _epoch,
+    _foldGeneration,
   );
 
   /// The widget inputs and reach of the last layout callback.
@@ -2062,6 +2147,12 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     return SliverToBoxAdapter(child: HtmlTapTargetBands(child: body));
   }
 
+  // The sliver may reuse a layout even after a MediaQuery change. Tables
+  // with collapsed borders depend on the pixel grid between breakpoints.
+  bool _samePixelGrid(BuildContext context, double? density) =>
+      density == null ||
+      density == (MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0);
+
   Widget _wholeAt(
     BuildContext context,
     double width,
@@ -2072,7 +2163,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final cached = _whole;
     if (cached != null &&
         cached.generation == generation &&
-        cached.reason == reason) {
+        cached.reason == reason &&
+        _samePixelGrid(context, cached.collapsedBorderDensity)) {
       if (cached.width == width ||
           (!cached.widthDependent &&
               width.isFinite &&
@@ -2090,8 +2182,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         : (Stopwatch()..start());
     _engine.onFitLayout = watch == null
         ? null
-        : (scale, natural) {
-            _diagnostics?.fit(scale, natural);
+        : (scale, natural, overflow) {
+            _diagnostics?.fit(scale, natural, overflow);
           };
     final built = _engine.buildWhole(context, width);
     _recordBuild(
@@ -2115,6 +2207,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       width: width,
       media: media,
       widthDependent: built.session?.widthDependent ?? true,
+      collapsedBorderDensity:
+          built.session?.tree.session.collapsedBorderDensity,
       reason: reason,
     );
     return built.widget;
@@ -2166,7 +2260,11 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final cached = _plan;
     if (cached != null &&
         cached.generation == generation &&
-        cached.gutters == gutters) {
+        cached.gutters == gutters &&
+        _samePixelGrid(
+          context,
+          cached.session?.tree.session.collapsedBorderDensity,
+        )) {
       if (cached.width == width ||
           (!cached.widthDependent && media == cached.media)) {
         cached.setWidth(width);
@@ -2225,12 +2323,14 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       chunkCount: chunks.length,
       singleChunkReason: chunks.reason,
     );
+    late final _Plan plan;
     final builder = chunks.chunked
         ? (HtmlRootChunkBuilder(chunks, session.tree.session)
-            ..onLeafBuilt = _leafBuilt)
+            ..onLeafBuilt = _leafBuilt
+            ..onLeafError = (index, error, stack) =>
+                _chunkFailure(plan, index, error, stack))
         : null;
     if (!_capturing) SliverHtmlEmail._lastPlanChunks = chunks.length;
-    late final _Plan plan;
     plan = _plan = _Plan(
       generation: generation,
       width: width,
@@ -2434,6 +2534,25 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     if (builder != null) _disposeAll(builder.release(index));
   }
 
+  Widget _chunkFailure(_Plan plan, int index, Object error, StackTrace stack) {
+    if (identical(plan, _plan)) _diagnostics?.recordChunkFailure(index);
+    _engine.report_(error, stack);
+    // The find model visits only this leaf and skips hidden and folded
+    // content without calling element handlers or loading resources.
+    var text = '';
+    try {
+      text = HtmlSliverFindModel(
+        plan.session!.tree.session,
+      ).fallbackText(plan.plan.leaves[index]);
+    } catch (_) {
+      // Style resolution itself may have failed. Never expose a raw subtree.
+    }
+    final failure = HtmlDocumentErrorFailure(error, text);
+    return Builder(
+      builder: (context) => _engine.failureWidget(context, failure),
+    );
+  }
+
   /// The widget of chunk [index] of [plan], remembered (LRU).
   Widget _chunkWidget(_Plan plan, int index) {
     final known = plan.cache.remove(index);
@@ -2447,8 +2566,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     try {
       built = plan.builder!.buildChunk(index);
     } catch (error, stack) {
-      _engine.report_(error, stack);
-      built = const SizedBox.shrink();
+      built = _chunkFailure(plan, index, error, stack);
     } finally {
       task.finish();
     }
@@ -2954,14 +3072,8 @@ class _ChunkDelegate extends SliverChildBuilderDelegate {
     double leadingScrollOffset,
     double trailingScrollOffset,
   ) {
-    final leaves = plan.plan.leaves;
-    if (leaves.isEmpty) return null;
-    // The laid-out chunks, and the others in proportion to their content.
-    var total = trailingScrollOffset;
-    for (var i = lastIndex + 1; i < leaves.length; i++) {
-      total += plan.estimateOf(i);
-    }
-    return total;
+    if (plan.plan.leaves.isEmpty) return null;
+    return trailingScrollOffset + plan.estimateTail(lastIndex + 1);
   }
 }
 

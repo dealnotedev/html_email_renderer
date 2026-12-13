@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
 import 'package:flutter/services.dart' show SystemChannels;
@@ -392,6 +394,63 @@ void main() {
         }
       } finally {
         await tester.pumpWidget(const SizedBox());
+        await sentinel.stop(tester);
+      }
+    });
+  }
+
+  for (final sliver in [false, true]) {
+    testWidgets('consent during ${sliver ? 'sliver' : 'view'} preparation '
+        'only loads the incoming message', (tester) async {
+      final sentinel = await NetworkSentinel.start(tester);
+      final controller = HtmlEmailController();
+      final incoming = Completer<PreparedHtmlEmail>();
+      const config = HtmlRenderConfig(
+        imageResolver: DefaultHtmlImageResolver(
+          remoteImages: HtmlRemoteImagePolicy(blockPrivateNetworks: false),
+        ),
+      );
+      String image(String id, int size) =>
+          '<img src="http://${sentinel.loopbackHost}/$id" '
+          'width="$size" height="$size">';
+      Future<void> show(Future<PreparedHtmlEmail> future) => sliver
+          ? _sliver(
+              tester,
+              SliverHtmlEmail.future(
+                future: future,
+                config: config,
+                controller: controller,
+              ),
+            )
+          : _view(
+              tester,
+              HtmlEmailView.future(
+                future: future,
+                config: config,
+                controller: controller,
+              ),
+            );
+      try {
+        await show(
+          Future.value(
+            prepareHtmlEmailSync(
+              image('previous', 40) + image('previous-pixel', 1),
+            ),
+          ),
+        );
+        await sentinel.settle(tester, frames: 3);
+        expect(controller.isLaidOut, isTrue);
+        await show(incoming.future);
+        expect(controller.loadRemoteImages(includeTrackers: true), isTrue);
+        await sentinel.settle(tester);
+        sentinel.expectNoNetwork();
+
+        incoming.complete(prepareHtmlEmailSync(image('incoming', 40)));
+        await sentinel.settle(tester);
+        expect(sentinel.requestedPaths, {'/incoming'});
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
         await sentinel.stop(tester);
       }
     });

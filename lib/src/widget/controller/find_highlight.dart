@@ -56,10 +56,62 @@ class HtmlFindHighlights extends ChangeNotifier {
   final _layers = <RenderFindHighlightLayer>{};
   final _segmentIndexes = <int, List<int>>{};
 
+  /// A segment that entered or left the viewport usually has the same
+  /// matches, now backed by its paragraph or by its offscreen model.
+  /// Only replace those references. If a match moved, rerun the search
+  /// so that the current index and document order are resolved as usual.
+  bool refreshSegments(Set<int> segments, List<FindMatch> replacements) {
+    final indexes = [
+      for (final segment in segments) ...?_segmentIndexes[segment],
+    ];
+    if (indexes.length != replacements.length) return false;
+    for (var i = 0; i < indexes.length; i++) {
+      final old = _matches[indexes[i]];
+      final next = replacements[i];
+      if (old.segment != next.segment ||
+          old.unit.order != next.unit.order ||
+          old.at != next.at) {
+        return false;
+      }
+    }
+    if (indexes.isEmpty) return true;
+    for (var i = 0; i < indexes.length; i++) {
+      _matches[indexes[i]] = replacements[i];
+    }
+    for (final layer in _layers) {
+      if (layer._segment == null || segments.contains(layer._segment)) {
+        layer.invalidate();
+      }
+    }
+    return true;
+  }
+
   void invalidateLayers() {
     for (final layer in _layers) {
       layer.invalidate();
     }
+  }
+
+  /// A snapshot for an app overlay. Reading it before the next paint
+  /// should only measure this match, even in a document with many hits.
+  List<Rect> currentGlobalRects() {
+    final match = currentMatch;
+    if (match == null ||
+        match.parts.isEmpty ||
+        match.parts.any((part) => !part.paragraph.attached)) {
+      return const [];
+    }
+    for (final layer in _layers) {
+      if (!layer.attached || !layer.hasSize) continue;
+      if (layer._segment != null && layer._segment != match.segment) continue;
+      final rects = layer._rects?[_current] ?? layer._rectsOf(match);
+      if (rects.isEmpty) continue;
+      final transform = layer.getTransformTo(null);
+      return List.unmodifiable(
+        rects.map((rect) => MatrixUtils.transformRect(transform, rect)),
+      );
+    }
+    return const [];
   }
 
   /// The global rects of every match and of the current one, as painted.
@@ -305,12 +357,9 @@ class RenderFindHighlightLayer extends RenderProxyBox {
     final paragraph = part.paragraph;
     final placement = _placementOf(paragraph);
     if (placement == null) return const [];
-    final boxes = paragraph.getBoxesForSelection(
-      TextSelection(baseOffset: part.start, extentOffset: part.end),
-    );
     final rects = <Rect>[];
     final bounds = Offset.zero & placement.size;
-    for (final box in boxes) {
+    for (final box in part.boxes()) {
       var rect = box.toRect();
       if (placement.truncates) {
         // Text cut off by an ellipsis or a line clamp is not drawn.

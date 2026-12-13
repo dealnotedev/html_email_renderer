@@ -91,6 +91,32 @@ Future<HtmlGeometry> _sliverGeometry(
 }
 
 const _fixtures = <String, String>{
+  'calculated padding on a nested frame':
+      '<div style="padding-top:calc(5% + 8px);padding-bottom:calc(2% + 6px)">'
+      '<div><div>A</div><div>B</div></div></div>',
+  'preserved line breaks around a nested frame':
+      '<div style="white-space:pre-line;font-size:16px;line-height:20px">'
+      '\n<div><div>A</div><div>B</div></div>\n</div>',
+  'preserved spaces around a nested frame':
+      '<section style="white-space:pre-wrap">  '
+      '<div><div>A</div><div>B</div></div>  </section>',
+  'deep wrappers with empty margins and neighbours': '''
+<p>Before</p><div><section><div><section><div><section>
+<div style="margin:8px 0"></div><p>Opening</p><p>Closing</p>
+<div style="margin-bottom:12px"></div>
+</section></div></section></div></section></div><p>After</p>''',
+  'single-child wrappers and a hidden sibling': '''
+<div style="padding:8px 10px;background:#edf4fa;margin:10px auto;max-width:600px">
+<section style="border:2px solid #abc;padding:8px">
+<div style="margin:6px 0"><p>First story</p><p>Middle</p><p>Last story</p></div>
+<div style="display:none;margin-top:-6px">Preview</div>
+</section></div>''',
+  'merged fixed boxes beside nested frames': '''
+<p>Header</p><section><p>First</p><p>Second</p></section>
+<div style="height:30px">Banner</div><div style="height:22px">Slot</div>
+<section><p>Third</p><p>Fourth</p></section>
+<div style="box-shadow:0 2px 3px #333">Card</div><p>Footer</p>
+<p>Unrelated</p>''',
   'body padding and background': '''
 <html><body style="margin:12px;padding:10px 14px;background:#f4f4ee">
 <p>First paragraph of the message.</p><p>Second paragraph.</p>
@@ -140,6 +166,21 @@ Text after a block is not indented<p style="text-indent:10px">Own indent</p>
 };
 
 const _singleChunkFixtures = <String, (String, HtmlRenderConfig)>{
+  'nested zero height wrapper': (
+    '<div style="height:0"><section><div>A</div><div>B</div></section></div>'
+        '<div>Next</div>',
+    HtmlRenderConfig(),
+  ),
+  'nested calculated height wrapper': (
+    '<div style="height:calc(100% + 5px)">'
+        '<section><div>A</div><div>B</div></section></div><div>Next</div>',
+    HtmlRenderConfig(),
+  ),
+  'nested negative margin': (
+    '<div><section><p>One</p><p style="margin-bottom:-6px">Two</p>'
+        '<p>Last</p></section></div>',
+    HtmlRenderConfig(),
+  ),
   'float': (
     '<p>Intro</p><img src="cid:a" width="40" height="40" style="float:left">'
         '<p>Text beside the float that wraps around it.</p><p>More</p>',

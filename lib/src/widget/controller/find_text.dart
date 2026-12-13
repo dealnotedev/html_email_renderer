@@ -1,14 +1,17 @@
 import 'dart:typed_data';
+import 'dart:ui' show BoxHeightStyle, TextBox;
 
 import 'package:flutter/rendering.dart';
 
 import '../../rendering/layout/inline_vertical_align.dart'
     show RenderCssInlineBlockBaseline;
+import '../../rendering/layout/shifted_text.dart'
+    show ShiftedTextRange, shiftedTextRanges;
 import 'find_exclusion.dart';
 
 /// A range of a paragraph's text.
 class FindPart {
-  const FindPart(this.paragraph, this.start, this.end);
+  const FindPart(this.paragraph, this.start, this.end, this._shifts);
 
   /// The paragraph that lays the text out.
   final RenderParagraph paragraph;
@@ -16,6 +19,73 @@ class FindPart {
   /// The range in the paragraph's text (as the paragraph counts offsets).
   final int start;
   final int end;
+  final List<ShiftedTextRange> _shifts;
+
+  /// Use the same fragments for scrolling and painting. Selection boxes can
+  /// span runs drawn at different offsets, so split at overlay boundaries.
+  List<TextBox> boxes() {
+    if (_shifts.isEmpty) return _boxes(start, end);
+    var low = 0;
+    var high = _shifts.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (_shifts[mid].end <= start) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    if (low == _shifts.length || _shifts[low].start >= end) {
+      return _boxes(start, end);
+    }
+    final boxes = <TextBox>[];
+    var at = start;
+    for (var i = low; i < _shifts.length; i++) {
+      final shift = _shifts[i];
+      if (shift.start >= end) break;
+      if (at < shift.start) {
+        boxes.addAll(_boxes(at, shift.start));
+        at = shift.start;
+      }
+      final until = shift.end < end ? shift.end : end;
+      for (final box in _boxes(at, until)) {
+        final rect = box.toRect().shift(shift.offset);
+        boxes.add(
+          TextBox.fromLTRBD(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            box.direction,
+          ),
+        );
+      }
+      at = until;
+    }
+    if (at < end) boxes.addAll(_boxes(at, end));
+    return boxes;
+  }
+
+  /// A fallback font's ink may be taller than a whole line. Keep those
+  /// highlights inside the line without inflating ordinary text to include
+  /// generous line spacing.
+  List<TextBox> _boxes(int start, int end) {
+    final range = TextSelection(baseOffset: start, extentOffset: end);
+    final tight = paragraph.getBoxesForSelection(range);
+    final strut = paragraph.strutStyle;
+    if (strut?.forceStrutHeight != true) return tight;
+    final size = strut!.fontSize;
+    final height = strut.height;
+    if (size == null || height == null) return tight;
+    final line = paragraph.textScaler.scale(size) * height;
+    if (line < 1 || !tight.any((box) => box.bottom - box.top > line + 0.5)) {
+      return tight;
+    }
+    return paragraph.getBoxesForSelection(
+      range,
+      boxHeightStyle: BoxHeightStyle.strut,
+    );
+  }
 }
 
 /// One searchable run of text: the part of a paragraph's text between two
@@ -68,6 +138,7 @@ class FindUnit {
             part.paragraph,
             part.start + a - from,
             part.start + b - from,
+            part._shifts,
           ),
         );
       }
@@ -170,11 +241,18 @@ class FindTextIndex {
     paragraph.visitChildren(children.add);
     final visible = paragraph.hasSize && !paragraph.size.isEmpty;
     final text = visible ? _textOf(paragraph) : '';
+    final shifts = text.isEmpty
+        ? const <ShiftedTextRange>[]
+        : shiftedTextRanges(paragraph.text);
     var start = 0;
     var child = 0;
     final parts = <FindPart>[];
-    void addPart(RenderParagraph paragraph, int start, int end) {
-      if (end > start) parts.add(FindPart(paragraph, start, end));
+    void addPart(RenderParagraph target, int start, int end) {
+      if (end <= start) return;
+      final offsets = identical(target, paragraph)
+          ? shifts
+          : shiftedTextRanges(target.text);
+      parts.add(FindPart(target, start, end, offsets));
     }
 
     void addUnit() {

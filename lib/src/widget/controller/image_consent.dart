@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../config/html_image_request.dart';
 import '../../config/html_image_resolver.dart';
+import '../../config/html_render_config.dart';
 
 /// The reader's consent to load the remote images of the message a view
 /// shows (`HtmlEmailController.loadRemoteImages`). Internal: one per view,
@@ -59,8 +60,23 @@ class HtmlImageConsent extends ChangeNotifier implements ValueListenable<bool> {
 
   final _fetched = <String>{};
 
+  /// Drop pending requests even without a grant. A new base URI can
+  /// redirect the same relative source to a different origin. Returns
+  /// whether the controller needs to announce a revoked grant.
+  bool updatePolicy(HtmlRenderConfig previous, HtmlRenderConfig current) {
+    if (previous.baseUri == current.baseUri &&
+        previous.imageResolver == current.imageResolver) {
+      return false;
+    }
+    final wasGranted = _granted;
+    withdraw();
+    return wasGranted;
+  }
+
   /// A build of the message with [resolver] starts.
-  void beginBuild(HtmlImageResolver resolver) {
+  void beginBuild(HtmlImageResolver resolver) => _resetBuild(resolver);
+
+  void _resetBuild(HtmlImageResolver? resolver) {
     deferred.clear();
     trackers.clear();
     needsRebuild = false;
@@ -144,9 +160,10 @@ class HtmlImageConsent extends ChangeNotifier implements ValueListenable<bool> {
     stream.addListener(listener);
   }
 
-  /// Withdraws the consent (another message), without notifying: the new
-  /// message is built anyway.
+  /// Drops the previous document's resources immediately. The next build may
+  /// be delayed while the incoming message is prepared or off screen.
   void withdraw() {
+    _resetBuild(null);
     _granted = false;
     _includeTrackers = false;
     _resolver = null;

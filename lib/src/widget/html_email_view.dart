@@ -12,6 +12,7 @@ import '../accessibility/document_accessibility.dart';
 import '../analysis/html_document_insets.dart';
 import '../analysis/html_plain_text.dart' show extractHtmlPlainText;
 import '../analysis/html_render_report.dart';
+import '../analysis/inline_css_diagnostics.dart';
 import '../analysis/media_breakpoints.dart';
 import '../config/html_image_report.dart';
 import '../config/html_render_config.dart';
@@ -27,7 +28,6 @@ import '../rendering/fragment_targets.dart';
 import '../rendering/layout/block_overflow_scroll.dart'
     show htmlBlockScrollersUpgrading;
 import '../rendering/layout/inline_selection.dart';
-import '../rendering/layout/layout_nesting.dart';
 import 'controller/capture.dart';
 import 'controller/find_document.dart';
 import 'controller/content_size.dart';
@@ -539,7 +539,10 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
       _parseFailure = null;
       // Per-message controller state: the find, the consent, the targets.
       widget.controller?.handleNewMessage();
+      _layoutWaiters.finish(laidOut: false);
       _newMessageForController();
+    } else if (_consent.updatePolicy(oldWidget.config, widget.config)) {
+      widget.controller?.handleImagesChanged();
     }
     if (oldWidget.html != widget.html ||
         !identical(oldWidget.document, widget.document) ||
@@ -597,6 +600,7 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
   @override
   void dispose() {
     widget.controller?.detach(this);
+    _layoutWaiters.finish(laidOut: false);
     _consent.dispose();
     _source?.dispose();
     _reports?.dispose();
@@ -645,7 +649,9 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
   (Object, HtmlDocumentFailure)? _sourceFailure;
 
   void _sourceChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_source?.isCancelled == true) _layoutWaiters.finish(laidOut: false);
+    setState(() {});
   }
 
   /// Updates [_source] from the widget and returns the placeholder while
@@ -989,7 +995,9 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
       diagnostics
         ..build = watch!.elapsed
         ..nodeCount = facts.nodeCount
-        ..unsupportedFeatures = facts.unsupportedFeatures
+        ..unsupportedFeatures = InlineCssDiagnostics.forDocument(
+          inputs.document,
+        )
         ..limitException =
             _engine.lastWholeSelectorLimit ??
             session?.resolver.matchLimitReached;
@@ -1005,9 +1013,8 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
             ...session.parsed.limits.applied,
             if (diagnostics.limitException != null)
               HtmlContentLimit.selectorBudget,
-            if (tree.session.boxNestingExceeded) HtmlContentLimit.boxNesting,
-            if (layoutNestingExceeded(tree)) HtmlContentLimit.layoutNesting,
-          ]);
+          ])
+          ..recordLayoutLimits(tree.session);
       }
       _reports!.finishBuild(diagnostics);
     }
@@ -1031,7 +1038,7 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
   int _laidOutEpoch = -1;
 
   /// Callers waiting for the message's layout (see [whenMessageLaidOut]).
-  final _layoutWaiters = <VoidCallback>[];
+  final _layoutWaiters = HtmlLayoutRequests();
   bool _layoutWaitersScheduled = false;
 
   /// The scrollers inside the message, for reveals.
@@ -1113,7 +1120,11 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
   bool get isMessageLaidOut => _buildLaidOut && !htmlBlockScrollersUpgrading;
 
   @override
-  void whenMessageLaidOut(VoidCallback callback) {
+  void whenMessageLaidOut(ValueChanged<bool> callback) {
+    if (_source?.isCancelled == true) {
+      callback(false);
+      return;
+    }
     _layoutWaiters.add(callback);
     if (_buildLaidOut) _scheduleLayoutWaiters();
   }
@@ -1124,22 +1135,14 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     SchedulerBinding.instance
       ..addPostFrameCallback((_) {
         _layoutWaitersScheduled = false;
-        if (!mounted) {
-          _layoutWaiters.clear();
-          return;
-        }
-        if (!_buildLaidOut) return;
+        if (!mounted || !_buildLaidOut) return;
         if (htmlBlockScrollersUpgrading) {
           // Block scrollers get their scrollables in the next frame: a
           // find or a fragment waiting for the layout reveals in them.
           _scheduleLayoutWaiters();
           return;
         }
-        final waiters = List.of(_layoutWaiters);
-        _layoutWaiters.clear();
-        for (final waiter in waiters) {
-          waiter();
-        }
+        _layoutWaiters.finish(laidOut: true);
       })
       ..ensureVisualUpdate();
   }
@@ -1189,6 +1192,7 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     RenderObject target,
     Rect rect, {
     required HtmlRevealMode mode,
+    double? startFraction,
     Duration duration = Duration.zero,
     Curve curve = Curves.easeInOut,
   }) {
@@ -1197,6 +1201,7 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     return revealRect(
       target: target,
       rect: rect,
+      startFraction: startFraction,
       viewRoot: viewRoot,
       scrollables: _revealScrollables.byRenderObject(context),
       mode: mode,
@@ -1250,7 +1255,11 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     if (!mounted) return Future.value(false);
     if (!isMessageLaidOut) {
       final completer = Completer<bool>();
-      whenMessageLaidOut(() {
+      whenMessageLaidOut((laidOut) {
+        if (!laidOut) {
+          completer.complete(false);
+          return;
+        }
         _scrollToFragmentNow(
           fragment,
           duration,
@@ -1403,6 +1412,12 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
 
   String? _plainText;
   Object? _plainTextSource;
+
+  @override
+  String get layoutPlainText =>
+      widget.plainText != null || _parseFailure != null
+      ? plainText
+      : _engine.layoutPlainText ?? plainText;
 
   @override
   String get plainText {

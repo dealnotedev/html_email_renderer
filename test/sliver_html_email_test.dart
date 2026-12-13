@@ -82,6 +82,19 @@ class _ThemedHandler extends HtmlElementHandler {
   }
 }
 
+class _FailingHandler extends HtmlElementHandler {
+  const _FailingHandler(this.error);
+
+  final Object error;
+
+  @override
+  Set<String> get tags => const {'x-failing'};
+
+  @override
+  List<HtmlBuildResult> build(dom.Element element, HtmlRenderContext context) =>
+      throw error;
+}
+
 void main() {
   testWidgets('a long message builds only the chunks near the viewport', (
     tester,
@@ -386,6 +399,82 @@ void main() {
     return future;
   }
 
+  testWidgets('a failed lazy chunk keeps only its visible text', (
+    tester,
+  ) async {
+    final error = StateError('failed handler');
+    final reported = <Object>[];
+    final config = HtmlRenderConfig(
+      handlers: [_FailingHandler(error)],
+      onError: (error, _) => reported.add(error),
+    );
+    final html =
+        '${_paragraphs(150)}'
+        '<p>Before failure</p>'
+        '<p>Keep <x-failing>this <b>message</b></x-failing>'
+        '<span style="display:none">hidden</span>'
+        '<span style="color:transparent">hidden</span>'
+        '<span style="font-size:1px">hidden</span>.</p>'
+        '<p>After failure</p>'
+        '${_paragraphs(50)}';
+    await tester.pumpWidget(
+      _thread(SliverHtmlEmail(html: html, config: config)),
+    );
+    final access = _state(tester) as HtmlSliverChunkAccess;
+    expect(access.chunkBox(151), isNull);
+    expect(reported, isEmpty);
+
+    await pumpUntil(tester, access.revealChunk(151, alignment: 0.5));
+    expect(tester.takeException(), same(error));
+    expect(find.text('Keep this message.'), findsOneWidget);
+    expect(find.textContaining('hidden'), findsNothing);
+    expect(find.textContaining('Before failure'), findsOneWidget);
+    expect(find.textContaining('After failure'), findsOneWidget);
+    expect(reported, [error]);
+  });
+
+  testWidgets('a late text fallback updates only the affected message report', (
+    tester,
+  ) async {
+    final controller = HtmlEmailController();
+    addTearDown(controller.dispose);
+    final reports = <HtmlRenderReport>[];
+    final error = StateError('failed handler');
+    final config = HtmlRenderConfig(
+      handlers: [_FailingHandler(error)],
+      onRenderReport: reports.add,
+    );
+    Future<void> show(String html) => tester.pumpWidget(
+      _thread(
+        SliverHtmlEmail(html: html, config: config, controller: controller),
+      ),
+    );
+    await show(
+      '${_paragraphs(150)}<p id="anchor">Receipt</p>'
+      '<p><x-failing>Amount 42</x-failing></p>${_paragraphs(50)}',
+    );
+    final first = reports.single;
+    expect(first.isPartial, isFalse);
+    expect(first.contentSize, isNull);
+
+    expect(
+      await pumpUntil(tester, controller.scrollToFragment('anchor')),
+      isTrue,
+    );
+    expect(tester.takeException(), same(error));
+    expect(find.text('Amount 42'), findsOneWidget);
+    final updated = reports.last;
+    expect(updated.outcome, HtmlRenderOutcome.rendered);
+    expect(updated.isPartial, isTrue);
+    expect(updated.failedChunkIndices, {151});
+    expect(updated.contentSize, isNull);
+    expect(first.failedChunkIndices, isEmpty);
+    expect(() => updated.failedChunkIndices.clear(), throwsUnsupportedError);
+    await show('<p>New message</p>');
+    expect(reports.last.failedChunkIndices, isEmpty);
+    expect(reports.last.isPartial, isFalse);
+  });
+
   testWidgets('a node deep in the message is found and revealed', (
     tester,
   ) async {
@@ -667,6 +756,45 @@ void main() {
       expect(SliverHtmlEmail.debugPlanCount, plans + 1);
       expect(SliverHtmlEmail.debugCascadePassCount, passes + 1);
       expect(SliverHtmlEmail.debugLastResolverStats!.selectorMatches, 0);
+    });
+
+    testWidgets('an offscreen sliver handles errors from supplied futures', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final errors = <Object>[];
+      final config = HtmlRenderConfig(
+        onError: (error, _) => errors.add(error),
+        errorBuilder: (_, error, _) => Text('Failed: $error'),
+      );
+      Future<void> show(Future<PreparedHtmlEmail> future) => tester.pumpWidget(
+        MaterialApp(
+          home: CustomScrollView(
+            controller: scroll,
+            slivers: [
+              const SliverToBoxAdapter(child: SizedBox(height: 8000)),
+              SliverHtmlEmail.future(future: future, config: config),
+            ],
+          ),
+        ),
+      );
+
+      final first = Completer<PreparedHtmlEmail>();
+      final second = Completer<PreparedHtmlEmail>();
+      await show(first.future);
+      await show(second.future);
+      final failure = StateError('current message');
+      second.completeError(failure);
+      first.completeError(StateError('superseded message'));
+      await tester.pumpAndSettle();
+      expect(errors, isEmpty);
+      expect(find.textContaining('Failed:'), findsNothing);
+
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(errors, [failure]);
+      expect(find.text('Failed: $failure'), findsOneWidget);
     });
 
     testWidgets('a future shows the placeholder, then the message', (

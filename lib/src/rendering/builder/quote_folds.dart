@@ -897,6 +897,10 @@ class _QuoteFoldState extends State<QuoteFold> {
 
   void _changed() {
     if (!mounted || _expanded == _shown) return;
+    _scope?.host.preserveReadingPosition(
+      context,
+      needsContent: _expanded && widget.content == null,
+    );
     _requestContentIfNeeded();
     setState(() {});
     _scope?.host.onFoldChanged?.call();

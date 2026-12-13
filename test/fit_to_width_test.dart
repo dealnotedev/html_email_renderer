@@ -3,6 +3,8 @@ import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/render_css_table.dart';
 
+import 'support/hosts.dart';
+
 Future<void> _pump(
   WidgetTester tester,
   String html, {
@@ -49,6 +51,90 @@ String _fixed(int w) =>
     '<table width="$w" cellpadding="0"><tbody><tr><td>content</td></tr></tbody></table>';
 
 void main() {
+  for (final scroll in [false, true]) {
+    testWidgets(
+      '${scroll ? 'scroll' : 'box'} search reveals overflow on both sides of a fitted message',
+      (tester) async {
+        const html =
+            '<div style="width:1000px;margin-left:-140px">'
+            '<div>Left edge</div><div style="text-align:right">Right edge</div></div>';
+        final controller = HtmlEmailController();
+        addTearDown(controller.dispose);
+        HtmlRenderReport? report;
+        final config = HtmlRenderConfig(
+          overflow: HtmlOverflowStrategy.fitToWidth,
+          onRenderReport: (value) => report = value,
+        );
+        await tester.pumpWidget(
+          htmlEmailTestHost(
+            scroll
+                ? HtmlEmailScrollView(
+                    html: html,
+                    config: config,
+                    controller: controller,
+                  )
+                : HtmlEmailView(
+                    html: html,
+                    config: config,
+                    controller: controller,
+                  ),
+            width: 360,
+            scrollable: !scroll,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(report?.fitOverflow, const EdgeInsets.symmetric(horizontal: 70));
+        for (final target in ['Right edge', 'Left edge']) {
+          final result = controller.find(target);
+          await tester.pumpAndSettle();
+          expect((await result).matchCount, 1);
+          final rect = textRect(tester, target);
+          expect(rect.left, greaterThanOrEqualTo(-0.1), reason: target);
+          expect(rect.right, lessThanOrEqualTo(360.1), reason: target);
+        }
+      },
+    );
+
+    testWidgets(
+      '${scroll ? 'scroll' : 'box'} can pan to and tap a link beyond the scale floor',
+      (tester) async {
+        const html =
+            '<div style="width:1000px;text-align:right">'
+            '<a href="https://example.test/">XYZ</a></div>';
+        var tapped = false;
+        HtmlRenderReport? report;
+        final config = HtmlRenderConfig(
+          overflow: HtmlOverflowStrategy.fitToWidth,
+          onRenderReport: (value) => report = value,
+          links: HtmlLinkCallbacks(onTap: (_) => tapped = true),
+        );
+        await tester.pumpWidget(
+          htmlEmailTestHost(
+            scroll
+                ? HtmlEmailScrollView(html: html, config: config)
+                : HtmlEmailView(html: html, config: config),
+            width: 360,
+            scrollable: !scroll,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(report?.fitOverflow, const EdgeInsets.only(right: 140));
+        final before = textRect(tester, 'XYZ');
+        expect(before.right, closeTo(500, 1));
+        await tester.dragFrom(
+          Offset(310, before.center.dy),
+          const Offset(-250, 0),
+        );
+        await tester.pumpAndSettle();
+        final rect = textRect(tester, 'XYZ');
+        expect(rect.right, closeTo(360, 1));
+        await tester.tapAt(rect.center);
+        await tester.pump();
+        expect(tapped, isTrue);
+      },
+    );
+  }
+
   testWidgets('fitToWidth shrinks an oversized email to fit the viewport', (
     tester,
   ) async {

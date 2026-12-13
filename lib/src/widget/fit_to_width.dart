@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'html_ink_overflow.dart';
+
 /// Shrinks an oversized email to fit a narrow viewport, the way a mobile mail
 /// client (or a mobile browser's viewport) presents one: the child is laid out
 /// at its natural content width, then the whole thing is scaled down to the
@@ -35,7 +37,7 @@ class FitToWidth extends SingleChildRenderObjectWidget {
 
   /// Lower bound for readable text. When the natural layout would require a
   /// smaller scale, the child is re-laid out at `viewport / minScale` so its
-  /// painted extent still fits instead of becoming unreachable overflow.
+  /// remaining overflow can be reached by horizontal scrolling.
   final double minScale;
 
   /// The reader's text magnification at the message's base font size.
@@ -72,9 +74,10 @@ class FitToWidth extends SingleChildRenderObjectWidget {
 }
 
 /// Receives the paint [scale] of a [FitToWidth] layout and the
-/// [naturalWidth] its content needs.
+/// [naturalWidth] its content needs, plus the scrollable [overflow] left
+/// after scaling.
 typedef FitToWidthLayoutCallback =
-    void Function(double scale, double naturalWidth);
+    void Function(double scale, double naturalWidth, EdgeInsets overflow);
 
 class RenderFitToWidth extends RenderProxyBox {
   RenderFitToWidth(
@@ -116,10 +119,13 @@ class RenderFitToWidth extends RenderProxyBox {
   set viewportWidth(double? value) {
     if (value == _viewportWidth) return;
     _viewportWidth = value;
-    markNeedsLayout();
+    // A resize changes the scale, but the child's min-content width
+    // stays valid until the child or its declared width changes.
+    super.markNeedsLayout();
   }
 
   double _scale = 1.0;
+  double _offsetX = 0;
 
   /// The current paint scale (1 when the content fits).
   double get scale => _scale;
@@ -182,6 +188,18 @@ class RenderFitToWidth extends RenderProxyBox {
           ),
         );
 
+  BoxConstraints _fittedConstraints(
+    BoxConstraints constraints,
+    ({double width, double scale}) fit,
+  ) {
+    if (fit.scale != 1) return BoxConstraints(maxWidth: fit.width);
+    // The scroller removes the horizontal constraints. Restore the
+    // viewport for centring and auto margins at the original scale.
+    return constraints.hasBoundedWidth || !fit.width.isFinite
+        ? constraints
+        : constraints.tighten(width: fit.width);
+  }
+
   ({double width, double scale}) _fit(RenderBox child, double available) {
     if (!available.isFinite) return (width: available, scale: 1);
     final required = _requiredWidth(child);
@@ -235,12 +253,13 @@ class RenderFitToWidth extends RenderProxyBox {
 
   @override
   void performLayout() {
+    _offsetX = 0;
     final child = this.child;
     if (child == null) {
       size = constraints.smallest;
       _scale = 1.0;
       _naturalWidth = 0;
-      onLayout?.call(_scale, _naturalWidth);
+      onLayout?.call(_scale, _naturalWidth, EdgeInsets.zero);
       return;
     }
     final available = _available(constraints);
@@ -258,48 +277,57 @@ class RenderFitToWidth extends RenderProxyBox {
       _naturalWidth = available.isFinite
           ? math.max(_requiredWidth(child), child.size.width)
           : child.size.width;
-      onLayout?.call(_scale, _naturalWidth);
+      onLayout?.call(_scale, _naturalWidth, EdgeInsets.zero);
       return;
     }
-    if (_scale == 1 && fit.width == constraints.maxWidth) {
-      child.layout(constraints, parentUsesSize: true);
-    } else {
-      child.layout(BoxConstraints(maxWidth: fit.width), parentUsesSize: true);
-    }
+    child.layout(_fittedConstraints(constraints, fit), parentUsesSize: true);
     var natural = available.isFinite ? _requiredWidth(child) : child.size.width;
+    var width = _scale == 1 ? child.size.width : available;
     if (available.isFinite) {
       // The minimum intrinsic width can undercount what is painted (a
       // fixed-width box inside a shrunk cell, a nowrap run). Scale once more
       // so the painted extent fits as well, down to the minimum scale.
-      final painted = _paintedRight(child);
-      final extent = math.max(painted, child.size.width);
+      final bounds = _paintedBounds(child);
+      final extent = bounds.right - bounds.left;
       if (extent * _scale > available + 0.5) {
         _scale = math.max(
           _minimumScaleFor(available),
           math.min(_scale, available / extent),
         );
       }
-      if (_scale < 1 && extent > natural) natural = extent;
+      // A negative margin can put the first link before the scroll origin.
+      // Translate painting, hit testing and reveals by the same amount.
+      _offsetX = -bounds.left * _scale;
+      if (!constraints.hasBoundedWidth) {
+        width = math.max(available, extent * _scale);
+      } else if (_scale < 1) {
+        width = available;
+      }
+      if ((_scale < 1 || extent > available) && extent > natural) {
+        natural = extent;
+      }
     }
     _naturalWidth = natural;
-    size = constraints.constrain(
-      Size(
-        _scale == 1 ? child.size.width : constraints.maxWidth,
-        child.size.height * _scale,
-      ),
-    );
-    onLayout?.call(_scale, _naturalWidth);
+    size = constraints.constrain(Size(width, child.size.height * _scale));
+    if (onLayout != null) {
+      final extra = math.max(0.0, size.width - available);
+      final left = math.min(_offsetX, extra);
+      onLayout!(
+        _scale,
+        natural,
+        EdgeInsets.only(left: left, right: extra - left),
+      );
+    }
   }
 
-  /// The right edge of everything [root] paints, in its own coordinates.
-  double _paintedRight(RenderBox root) {
-    var right = 0.0;
+  ({double left, double right}) _paintedBounds(RenderBox root) {
+    late ({double left, double right}) bounds;
     // Descendant sizes may only be read by their parents during layout;
     // a layout callback permits this read-only measurement in debug builds.
     invokeLayoutCallback<BoxConstraints>((_) {
-      right = measurePaintedRight(root);
+      bounds = _measurePaintedBounds(root);
     });
-    return right;
+    return bounds;
   }
 
   @override
@@ -318,10 +346,13 @@ class RenderFitToWidth extends RenderProxyBox {
         ),
       );
     }
-    if (fit.scale == 1) return child.getDryLayout(constraints);
-    final childSize = child.getDryLayout(BoxConstraints(maxWidth: fit.width));
+    final childSize = child.getDryLayout(_fittedConstraints(constraints, fit));
+    if (fit.scale == 1) return childSize;
     return constraints.constrain(
-      Size(constraints.maxWidth, childSize.height * fit.scale),
+      Size(
+        math.max(available, childSize.width * fit.scale),
+        childSize.height * fit.scale,
+      ),
     );
   }
 
@@ -351,21 +382,24 @@ class RenderFitToWidth extends RenderProxyBox {
         baseline,
       );
     }
-    if (fit.scale == 1) return child.getDryBaseline(constraints, baseline);
     final result = child.getDryBaseline(
-      BoxConstraints(maxWidth: fit.width),
+      _fittedConstraints(constraints, fit),
       baseline,
     );
     return result == null ? null : result * fit.scale;
   }
 
-  Matrix4 get _transform => Matrix4.diagonal3Values(_scale, _scale, 1.0);
+  bool get _isIdentity => _scale == 1 && _offsetX == 0;
+
+  Matrix4 get _transform =>
+      Matrix4.diagonal3Values(_scale, _scale, 1.0)
+        ..setTranslationRaw(_offsetX, 0, 0);
 
   @override
   void paint(PaintingContext context, Offset offset) {
     final child = this.child;
     if (child == null) return;
-    if (_scale == 1.0) {
+    if (_isIdentity) {
       // Release the transform layer of a previous scaled paint.
       layer = null;
       context.paintChild(child, offset);
@@ -384,20 +418,25 @@ class RenderFitToWidth extends RenderProxyBox {
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
     final child = this.child;
     if (child == null) return false;
-    if (_scale == 1.0) {
-      return child.hitTest(result, position: position);
-    }
+    // A paragraph margin can wrap a wide block in viewport-sized padding.
+    // The painted block beyond that padding is still reachable after panning.
+    bool hitChild(BoxHitTestResult result, Offset local) =>
+        child.hitTest(result, position: local) ||
+        (RenderHtmlInkOverflowScope.of(
+              this,
+            )?.hitTestBlockOverflow(child, result, local) ??
+            false);
+    if (_isIdentity) return hitChild(result, position);
     return result.addWithPaintTransform(
       transform: _transform,
       position: position,
-      hitTest: (result, transformed) =>
-          child.hitTest(result, position: transformed),
+      hitTest: hitChild,
     );
   }
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) {
-    if (_scale != 1.0) transform.multiply(_transform);
+    if (!_isIdentity) transform.multiply(_transform);
   }
 }
 
@@ -430,7 +469,10 @@ class _RenderMinContentExempt extends RenderProxyBox {
 ///
 /// Non-wrapping paragraphs count their full line width, which may exceed
 /// their box. Offstage and fully transparent subtrees are skipped.
-double measurePaintedRight(RenderBox root) {
+double measurePaintedRight(RenderBox root) => _measurePaintedBounds(root).right;
+
+({double left, double right}) _measurePaintedBounds(RenderBox root) {
+  var left = 0.0;
   var right = root.hasSize ? root.size.width : 0.0;
   void visit(RenderObject node, Matrix4 transform, Rect? clip) {
     if (node is RenderOffstage && node.offstage ||
@@ -447,8 +489,9 @@ double measurePaintedRight(RenderBox root) {
       }
       var rect = MatrixUtils.transformRect(transform, bounds);
       if (clip != null) rect = rect.intersect(clip);
-      if (!rect.isEmpty && rect.isFinite && rect.right > right) {
-        right = rect.right;
+      if (!rect.isEmpty && rect.isFinite) {
+        if (rect.left < left) left = rect.left;
+        if (rect.right > right) right = rect.right;
       }
     }
     node.visitChildren((child) {
@@ -470,5 +513,5 @@ double measurePaintedRight(RenderBox root) {
     final local = root.describeApproximatePaintClip(child);
     visit(child, transform, local);
   });
-  return right;
+  return (left: left, right: right);
 }

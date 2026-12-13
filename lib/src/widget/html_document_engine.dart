@@ -9,7 +9,12 @@ import 'package:html/dom.dart' as dom;
 import '../accessibility/contrast_floor.dart';
 import '../accessibility/image_animation.dart';
 import '../analysis/email_color_policy.dart';
-import '../analysis/html_plain_text.dart' show plainTextOfHtmlSource;
+import '../analysis/html_plain_text.dart'
+    show
+        HtmlAnalysisContext,
+        HtmlPlainTextOptions,
+        extractPlainText,
+        plainTextOfHtmlSource;
 import '../analysis/media_breakpoints.dart';
 import '../config/html_accessibility_config.dart';
 import '../config/html_color_transform.dart';
@@ -233,7 +238,7 @@ class HtmlDocumentEngine {
   HtmlEmailColorDecision? _colorDecision;
 
   HtmlEmailColorDecision? get colorDecision => _colorDecision;
-  void Function(double scale, double naturalWidth)? onFitLayout;
+  FitToWidthLayoutCallback? onFitLayout;
   Object? lastBuildError;
   CssMatchLimitException? lastWholeSelectorLimit;
 
@@ -241,6 +246,8 @@ class HtmlDocumentEngine {
   /// last one, and its image report.
   void newMessage() {
     _fonts.reset();
+    _textLayout = null;
+    _layoutText = null;
     _colorDecision = null;
     _imageReport = null;
     _messageEpoch++;
@@ -618,6 +625,45 @@ class HtmlDocumentEngine {
 
   // --- Sessions ---
 
+  // Keep only text extraction inputs, never the built tree or its context.
+  ({
+    ParsedEmail document,
+    CssMediaEnvironment media,
+    CssUserStyles userStyles,
+    HtmlStyle rootStyle,
+    bool adapt,
+  })?
+  _textLayout;
+  String? _layoutText;
+
+  /// A full document read that never builds or scrolls a lazy chunk.
+  String? get layoutPlainText {
+    final layout = _textLayout;
+    if (layout == null) return _layoutText;
+    _textLayout = null;
+    try {
+      final context = HtmlAnalysisContext(
+        layout.document,
+        _inputs!.config,
+        width: layout.media.width,
+        colorScheme: layout.media.colorScheme,
+        media: layout.media,
+        layoutRootStyle: layout.rootStyle,
+        userStyles: layout.userStyles,
+        emulatedRootAttributes: layout.adapt
+            ? EmailColorTransform.clientDarkMarkers
+            : const {},
+      );
+      return _layoutText = extractPlainText(
+        context,
+        const HtmlPlainTextOptions(),
+      ).text;
+    } catch (error, stack) {
+      report_(error, stack);
+      return _layoutText = '';
+    }
+  }
+
   /// Opens a build of the current inputs at [width] in [layoutContext]: the
   /// colour policy, the root style, the resolver and the tree builder,
   /// exactly as the view makes them. Nothing is built yet.
@@ -762,6 +808,14 @@ class HtmlDocumentEngine {
   /// element's background), reports the colour decision and the exhausted
   /// selector budget.
   void finishSession(HtmlDocumentSession session) {
+    _textLayout = (
+      document: session.parsed,
+      media: session.resolver.mediaEnvironment,
+      userStyles: session.userStyles,
+      rootStyle: session.rootStyle,
+      adapt: session.colors.adapt,
+    );
+    _layoutText = null;
     final resolver = session.resolver;
     if (resolver.matchLimitReached case final limit?) {
       report_(limit, StackTrace.current, flutterError: false);
@@ -791,19 +845,7 @@ class HtmlDocumentEngine {
       root = HtmlBlockOverflowScope(child: root);
     }
     final Widget rendered = switch (config.overflow) {
-      HtmlOverflowStrategy.fitToWidth => HtmlInkOverflowClip(
-        child: FitToWidth(
-          declaredWidthHint: tree.maxDeclaredFixedWidth,
-          minScale: config.fitToWidthMinScale,
-          onLayout: onFitLayout,
-          textScaleFactor: config.accessibility.textScaleLimitsFitToWidth
-              ? ((_inputs!.textScaler?.scale(config.baseFontSize) ??
-                        config.baseFontSize) /
-                    config.baseFontSize)
-              : 1,
-          child: root,
-        ),
-      ),
+      HtmlOverflowStrategy.fitToWidth => _fitViewport(root, tree, config),
       HtmlOverflowStrategy.horizontalScroll => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         primary: false,
@@ -820,6 +862,43 @@ class HtmlDocumentEngine {
     };
     return RepaintBoundary(
       child: ColoredBox(color: session.canvas, child: rendered),
+    );
+  }
+
+  Widget _fitViewport(
+    Widget root,
+    HtmlTreeBuilder tree,
+    HtmlRenderConfig config,
+  ) {
+    final textScale = config.accessibility.textScaleLimitsFitToWidth
+        ? (_inputs!.textScaler?.scale(config.baseFontSize) ??
+                  config.baseFontSize) /
+              config.baseFontSize
+        : 1.0;
+    final report = onFitLayout;
+    // A cached tree can be laid out again at another viewport width.
+    // Keep the ink clip outside the scroller for padded inline links.
+    return HtmlInkOverflowClip(
+      child: LayoutBuilder(
+        key: ValueKey(_messageEpoch),
+        builder: (context, constraints) => ScrollConfiguration(
+          // Android's stretch effect adds a separate rectangular clip.
+          behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            primary: false,
+            clipBehavior: Clip.none,
+            child: FitToWidth(
+              declaredWidthHint: tree.maxDeclaredFixedWidth,
+              minScale: config.fitToWidthMinScale,
+              viewportWidth: constraints.maxWidth,
+              onLayout: report,
+              textScaleFactor: textScale,
+              child: root,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -916,6 +995,8 @@ class HtmlDocumentEngine {
     } catch (_) {
       plainText = '';
     }
+    _textLayout = null;
+    _layoutText = plainText;
     return failureWidget(context, HtmlDocumentErrorFailure(error, plainText));
   }
 

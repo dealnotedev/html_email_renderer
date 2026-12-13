@@ -215,6 +215,7 @@ void main() {
       // A mobile client lays the 800 px table out and scales it to 400 px.
       expect(report.naturalWidth, 800);
       expect(report.fitScale, closeTo(0.5, 0.001));
+      expect(report.fitOverflow, EdgeInsets.zero);
       expect(report.contentSize, _viewSize(tester));
       expect(report.contentSize!.width, 400);
     });
@@ -304,6 +305,23 @@ void main() {
       );
       expect(result.limitsApplied, {HtmlContentLimit.layoutNesting});
     });
+
+    testWidgets(
+      'table limits report the charged slots and keep the message rendered',
+      (tester) async {
+        final result = await report(
+          tester,
+          '<table><tr><td>A</td><td>B</td></tr></table>'
+          '<table><tr><td>C</td><td>D</td></tr></table>',
+          const HtmlRenderConfig(maxTableGridSlots: 3),
+        );
+        expect(result.tableGridSlotsUsed, 2);
+        expect(result.limitsApplied, {HtmlContentLimit.tableGridSlots});
+        expect(result.outcome, HtmlRenderOutcome.rendered);
+        expect(result.isPartial, isFalse);
+        expect(result.error, isNull);
+      },
+    );
 
     testWidgets('selector budget', (tester) async {
       final errors = <Object>[];

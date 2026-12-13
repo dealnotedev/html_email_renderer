@@ -9,9 +9,8 @@ import '../sliver/sliver_zoom.dart' show RenderHtmlSliverZoom;
 
 /// How a reveal places its rect.
 enum HtmlRevealMode {
-  /// Nothing moves along an axis where the rect is fully visible; otherwise
-  /// the rect is centred along that axis (Chrome's find,
-  /// `ScrollIntoViewIfNeeded` with `CenterIfNeeded`).
+  /// A fully visible rect stays put. Centre it along clipped axes and
+  /// prioritise its beginning where the viewport cannot fit the whole rect.
   centerIfNeeded,
 
   /// The rect's top goes to the top of every vertical scrollable (a
@@ -20,7 +19,8 @@ enum HtmlRevealMode {
 }
 
 /// The scrollables a view's reveals may move: the ones inside the message
-/// (the horizontal scroller of `HtmlOverflowStrategy.horizontalScroll` and
+/// (the horizontal scroller of `HtmlOverflowStrategy.horizontalScroll` or
+/// `fitToWidth` and
 /// the block scrollers of `scrollableBlocks`), which report themselves
 /// through scroll notifications, and the host's around the view.
 class HtmlRevealScrollables {
@@ -67,6 +67,8 @@ class HtmlRevealScrollables {
 ///
 /// Above [viewRoot] (the view's outermost render object) only vertical
 /// scrollables move, so a host's horizontal pager keeps its page.
+/// [startFraction] is the horizontal position of a match's first character
+/// within [rect]. It survives translation and scaling by nested viewports.
 /// Completes when every movement has.
 Future<void> revealRect({
   required RenderObject target,
@@ -74,6 +76,7 @@ Future<void> revealRect({
   required RenderObject viewRoot,
   required Map<RenderObject, ScrollableState> scrollables,
   required HtmlRevealMode mode,
+  double? startFraction,
   Duration duration = Duration.zero,
   Curve curve = Curves.easeInOut,
 }) {
@@ -88,7 +91,9 @@ Future<void> revealRect({
       final zoom = parent;
       // The zoom's child is the unscaled body: [r] is in its coordinates.
       final offset = zoom.revealHorizontally(
-        r,
+        zoom.hasSize
+            ? _visiblePart(r, zoom.size.width / zoom.revealScale, startFraction)
+            : r,
         center: mode == HtmlRevealMode.centerIfNeeded,
         duration: duration,
         curve: curve,
@@ -103,7 +108,7 @@ Future<void> revealRect({
     } else {
       final zoom = parent is RenderHtmlSliverZoom && insideView ? parent : null;
       final desired = zoom?.panToReveal(
-        r,
+        _visiblePart(r, zoom.width / zoom.revealScale, startFraction),
         center: mode == HtmlRevealMode.centerIfNeeded,
         duration: duration,
         curve: curve,
@@ -127,6 +132,7 @@ Future<void> revealRect({
           parent,
           r,
           mode: mode,
+          startFraction: startFraction,
           allowHorizontal: insideView,
           duration: duration,
           curve: curve,
@@ -140,6 +146,7 @@ Future<void> revealRect({
         parent,
         r,
         mode: mode,
+        startFraction: startFraction,
         allowHorizontal: insideView,
         duration: duration,
         curve: curve,
@@ -153,6 +160,16 @@ Future<void> revealRect({
   return Future.wait(moves).then((_) {});
 }
 
+// A wide match may start on the right in RTL or midway across a wrapped
+// first line. Reveal a viewport-wide slice around that start, keeping as
+// much of the match as possible.
+Rect _visiblePart(Rect rect, double width, double? startFraction) {
+  if (startFraction == null || rect.width <= width + 0.5) return rect;
+  final x = rect.left + startFraction * rect.width;
+  final left = (x - width / 2).clamp(rect.left, rect.right - width).toDouble();
+  return Rect.fromLTWH(left, rect.top, width, rect.height);
+}
+
 /// Scrolls [position] (scrolling towards [axisDirection], its viewport or
 /// `Scrollable` rendering as [box], [r] in its coordinates) to reveal [r];
 /// returns [r] where it lands.
@@ -162,6 +179,7 @@ Rect _scroll(
   RenderBox box,
   Rect r, {
   required HtmlRevealMode mode,
+  required double? startFraction,
   required bool allowHorizontal,
   required Duration duration,
   required Curve curve,
@@ -172,10 +190,13 @@ Rect _scroll(
   if (!position.hasPixels || !position.hasContentDimensions) return r;
   final vertical = axis == Axis.vertical;
   final extent = vertical ? box.size.height : box.size.width;
-  final lead = vertical ? r.top : r.left;
-  final trail = vertical ? r.bottom : r.right;
+  final targetRect = vertical ? r : _visiblePart(r, extent, startFraction);
+  final lead = vertical ? targetRect.top : targetRect.left;
+  final trail = vertical ? targetRect.bottom : targetRect.right;
   double shift;
-  if (mode == HtmlRevealMode.top && vertical) {
+  if (vertical && (mode == HtmlRevealMode.top || trail - lead > extent)) {
+    // A multi-line match taller than this viewport cannot be centred
+    // without losing its beginning. Show the first line at the top.
     shift = lead;
   } else if (mode == HtmlRevealMode.top) {
     // Only the start edge needs to show.

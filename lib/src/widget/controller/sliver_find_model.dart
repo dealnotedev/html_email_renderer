@@ -15,6 +15,14 @@ class HtmlSliverFindModel {
   List<String> leaf(HtmlChunkLeaf leaf) =>
       _units(leaf.nodes, leaf.frame.context.childInherited);
 
+  /// Visible text to show when a chunk fails to build. Omit transparent
+  /// and tiny preheader text as in plain-text extraction.
+  String fallbackText(HtmlChunkLeaf leaf) => _units(
+    leaf.nodes,
+    leaf.frame.context.childInherited,
+    forDisplay: true,
+  ).join('\n');
+
   List<String> body(dom.Element body) {
     final parent = session.resolver.documentParentStyle(body);
     final style = session.resolver.resolve(body, parent.inheritedOnly());
@@ -22,7 +30,11 @@ class HtmlSliverFindModel {
     return _units(body.nodes, style.inheritedOnly());
   }
 
-  List<String> _units(Iterable<dom.Node> nodes, HtmlStyle inherited) {
+  List<String> _units(
+    Iterable<dom.Node> nodes,
+    HtmlStyle inherited, {
+    bool forDisplay = false,
+  }) {
     final units = <String>[];
     final text = StringBuffer();
     var continuesWord = false;
@@ -40,7 +52,8 @@ class HtmlSliverFindModel {
       }
       if (node is dom.Text) {
         if (inherited.visibilityHidden == true ||
-            inherited.resolvedFontSize <= 0) {
+            inherited.resolvedFontSize <= (forDisplay ? 1 : 0) ||
+            (forDisplay && inherited.color?.a == 0)) {
           return;
         }
         final source = node.data;
@@ -85,9 +98,9 @@ class HtmlSliverFindModel {
         flush();
         return;
       }
+      final display = style.display ?? CssDisplay.inline;
       final boundary =
-          style.display != CssDisplay.inline &&
-          style.display != CssDisplay.contents;
+          display != CssDisplay.inline && display != CssDisplay.contents;
       if (boundary) flush();
       final childStyle = style.inheritedOnly();
       if (tag == 'details' && !node.attributes.containsKey('open')) {

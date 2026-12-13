@@ -43,12 +43,14 @@ class HtmlEmailSourceLoader {
 
   /// Whether the source has not completed yet, or was cancelled (a
   /// cancelled source keeps the placeholder and reports nothing).
-  bool get isPending => _pending || _error is HtmlPreparationCancelledException;
+  bool get isPending => _pending || isCancelled;
+
+  /// A cancelled source still shows the placeholder, but will never lay out.
+  bool get isCancelled => _error is HtmlPreparationCancelledException;
 
   /// The error the source failed with (null while pending or ready, and
   /// for a cancellation).
-  Object? get error =>
-      _error is HtmlPreparationCancelledException ? null : _error;
+  Object? get error => isCancelled ? null : _error;
 
   /// [error]'s stack trace.
   StackTrace? get stackTrace => _stack;

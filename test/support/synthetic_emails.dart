@@ -1,3 +1,20 @@
+String syntheticFixedBlocks(int count) =>
+    '<p>Start</p>' * 50 +
+    '<div style="height:12px">Row</div>' * count +
+    '<p>End</p>' * 2;
+
+String syntheticWrappedDigest(int count) =>
+    '''
+<div style="max-width:600px;margin:0 auto;padding:0 14px;background:#f3f6fb">
+  <section style="padding:8px">
+    <div>
+      ${List.generate(count, (i) => '<article><h3>Issue $i</h3><p>Read the notes for week $i.</p>'
+        '<a href="https://example.test/issue/$i">Open report $i</a></article>').join()}
+    </div>
+  </section>
+</div>
+''';
+
 String syntheticNewsletter(int cards) => _document('''
 <style>.cards{display:flex;flex-wrap:wrap;gap:8px}.card{width:190px;padding:8px;background:#f0f7ff}
 @media(max-width:600px){.cards{display:block}} .card a{color:#15374a}</style>

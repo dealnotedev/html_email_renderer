@@ -316,6 +316,53 @@ void main() {
     expect(notified, 1);
   });
 
+  for (final scroll in [false, true]) {
+    for (final change in ['resolver', 'base URI']) {
+      testWidgets(
+        '${scroll ? 'scroll' : 'box'} withdraws consent on a new $change',
+        (tester) async {
+          const html =
+              '<img width="40" height="20" src="https://example.com/a.png">';
+          const config = HtmlRenderConfig(imageResolver: FakeRemoteResolver());
+          Future<void> show(HtmlRenderConfig current) => tester.pumpWidget(
+            scroll
+                ? MaterialApp(
+                    home: HtmlEmailScrollView(
+                      html: html,
+                      config: current,
+                      controller: controller,
+                    ),
+                  )
+                : _host(html, config: current, controller: controller),
+          );
+          await show(config);
+          expect(controller.loadRemoteImages(), isTrue);
+          await tester.pumpAndSettle();
+          expect(find.byType(RawImage), findsOneWidget);
+
+          final changes = <bool>[];
+          controller.addListener(
+            () => changes.add(controller.remoteImagesLoaded),
+          );
+          await show(
+            change == 'resolver'
+                ? config.copyWith(
+                    imageResolver: const FakeRemoteResolver(consent: false),
+                  )
+                : config.copyWith(
+                    baseUri: Uri.parse('https://example.org/new/'),
+                  ),
+          );
+          await tester.pumpAndSettle();
+          expect(controller.remoteImagesLoaded, isFalse);
+          expect(changes, [false]);
+          expect(find.byType(RawImage), findsNothing);
+          expect(controller.loadRemoteImages(), change != 'resolver');
+        },
+      );
+    }
+  }
+
   testWidgets('zoom, scroll, find and selection are kept', (tester) async {
     final scroll = ScrollController();
     addTearDown(scroll.dispose);

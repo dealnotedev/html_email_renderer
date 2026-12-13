@@ -34,6 +34,7 @@ void main() {
     expect(scroll.offset, greaterThan(1000));
     expect(find.text('needle last', findRichText: true), findsOneWidget);
     final current = controller.debugHighlightRects.current.single;
+    expect(controller.currentMatchRects.single, current);
     expect(current.width, closeTo(original.width, 0.5));
     expect(current.height, closeTo(original.height, 0.5));
     expect(current.top, greaterThanOrEqualTo(0));

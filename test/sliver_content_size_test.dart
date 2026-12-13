@@ -4,6 +4,47 @@ import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('sliver reports table limits discovered after scrolling', (
+    tester,
+  ) async {
+    final reports = <HtmlRenderReport>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              SliverHtmlEmail(
+                html:
+                    '<table><tr><td>A</td><td>B</td></tr></table>'
+                    '${'<p>More</p>' * 150}'
+                    '<table><tr><td>Total</td><td>42</td></tr></table>'
+                    '${'<p>After</p>' * 50}',
+                config: HtmlRenderConfig(
+                  maxTableGridSlots: 3,
+                  onRenderReport: reports.add,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = reports.single;
+    expect(first.tableGridSlotsUsed, 2);
+    expect(first.limitsApplied, isEmpty);
+    expect(first.contentSize, isNull);
+    await tester.scrollUntilVisible(
+      find.text('Total', findRichText: true),
+      400,
+    );
+    await tester.pumpAndSettle();
+    expect(reports.last.tableGridSlotsUsed, 2);
+    expect(reports.last.limitsApplied, {HtmlContentLimit.tableGridSlots});
+    expect(reports.last.isPartial, isFalse);
+    expect(first.limitsApplied, isEmpty);
+  });
+
   testWidgets('width changes do not report extents measured at the old width', (
     tester,
   ) async {
