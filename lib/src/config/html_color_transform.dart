@@ -503,7 +503,6 @@ class HtmlOklabColorTransform extends HtmlColorTransform {
       'textLightness: $textLightness)';
 }
 
-/// An opaque colour in OKLab (Björn Ottosson, 2020).
 /// Raises contrast by moving OKLab lightness, keeping the input hue.
 @internal
 Color htmlRaiseColorContrast(Color color, Color backdrop, double floor) =>
@@ -513,6 +512,23 @@ Color htmlRaiseColorContrast(Color color, Color backdrop, double floor) =>
       floor * HtmlOklabColorTransform._contrastMargin,
     );
 
+/// Keeps the adapted gradient on the light-text side of [ceiling] while
+/// preserving the hue and as much transparency as possible.
+@internal
+Color htmlCapGradientStop(Color color, Color backdrop, double ceiling) {
+  if (color.a == 0) return color;
+  final painted = Color.alphaBlend(color, backdrop);
+  if (painted.computeLuminance() <= ceiling) return color;
+  final capped = HtmlOklabColorTransform._capLuminance(
+    _Oklab.of(painted),
+    ceiling,
+  );
+  return color.a >= 1
+      ? capped
+      : HtmlOklabColorTransform._overBackdrop(capped, color.a, backdrop);
+}
+
+/// An opaque colour in OKLab (Björn Ottosson, 2020).
 @immutable
 class _Oklab {
   const _Oklab(this.l, this.a, this.b);

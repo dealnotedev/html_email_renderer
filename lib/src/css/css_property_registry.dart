@@ -117,6 +117,19 @@ abstract final class CssPropertyRegistry {
   /// Legacy names that are parsed as another property.
   static const Map<String, String> _aliases = {'word-wrap': 'overflow-wrap'};
 
+  static const _axes = ['inline', 'block'];
+  static const _sides = [
+    'top',
+    'right',
+    'bottom',
+    'left',
+    'inline-start',
+    'inline-end',
+    'block-start',
+    'block-end',
+  ];
+  static const _sizes = ['width', 'height', 'inline-size', 'block-size'];
+
   static final Map<String, CssPropertyInfo> _byName = {
     for (final info in _all) info.name: info,
   };
@@ -265,12 +278,12 @@ abstract final class CssPropertyRegistry {
     CssPropertyInfo('box-sizing', inherited: false, initial: 'content-box'),
     CssPropertyInfo('container-type', inherited: false, initial: 'normal'),
     CssPropertyInfo('container-name', inherited: false, initial: 'none'),
-    CssPropertyInfo('width', inherited: false, initial: 'auto'),
-    CssPropertyInfo('height', inherited: false, initial: 'auto'),
-    CssPropertyInfo('min-width', inherited: false, initial: 'auto'),
-    CssPropertyInfo('min-height', inherited: false, initial: 'auto'),
-    CssPropertyInfo('max-width', inherited: false, initial: 'none'),
-    CssPropertyInfo('max-height', inherited: false, initial: 'none'),
+    for (final name in _sizes)
+      CssPropertyInfo(name, inherited: false, initial: 'auto'),
+    for (final name in _sizes)
+      CssPropertyInfo('min-$name', inherited: false, initial: 'auto'),
+    for (final name in _sizes)
+      CssPropertyInfo('max-$name', inherited: false, initial: 'none'),
     CssPropertyInfo('aspect-ratio', inherited: false, initial: 'auto'),
     CssPropertyInfo('margin-top', inherited: false, initial: '0'),
     CssPropertyInfo('margin-right', inherited: false, initial: '0'),
@@ -295,8 +308,22 @@ abstract final class CssPropertyRegistry {
         'padding-left',
       ],
     ),
+    for (final name in [
+      'margin-inline',
+      'padding-inline',
+      'margin-block',
+      'padding-block',
+    ]) ...[
+      CssPropertyInfo('$name-start', inherited: false, initial: '0'),
+      CssPropertyInfo('$name-end', inherited: false, initial: '0'),
+      CssPropertyInfo(
+        name,
+        inherited: false,
+        longhands: ['$name-start', '$name-end'],
+      ),
+    ],
     // Borders.
-    for (final side in ['top', 'right', 'bottom', 'left']) ...[
+    for (final side in _sides) ...[
       CssPropertyInfo(
         'border-$side-width',
         inherited: false,
@@ -337,6 +364,23 @@ abstract final class CssPropertyRegistry {
           for (final part in ['width', 'style', 'color']) 'border-$side-$part',
       ],
     ),
+    for (final axis in _axes) ...[
+      CssPropertyInfo(
+        'border-$axis',
+        inherited: false,
+        longhands: [
+          for (final side in ['start', 'end'])
+            for (final part in ['width', 'style', 'color'])
+              'border-$axis-$side-$part',
+        ],
+      ),
+      for (final part in ['width', 'style', 'color'])
+        CssPropertyInfo(
+          'border-$axis-$part',
+          inherited: false,
+          longhands: ['border-$axis-start-$part', 'border-$axis-end-$part'],
+        ),
+    ],
     for (final corner in [
       'top-left',
       'top-right',
@@ -357,6 +401,7 @@ abstract final class CssPropertyRegistry {
     // Tables.
     CssPropertyInfo('border-collapse', inherited: true, initial: 'separate'),
     CssPropertyInfo('border-spacing', inherited: true, initial: '0'),
+    CssPropertyInfo('caption-side', inherited: true, initial: 'top'),
     CssPropertyInfo('table-layout', inherited: false, initial: 'auto'),
     // Flow and overflow.
     CssPropertyInfo('float', inherited: false, initial: 'none'),
@@ -369,6 +414,7 @@ abstract final class CssPropertyRegistry {
       longhands: ['overflow-x', 'overflow-y'],
     ),
     CssPropertyInfo('object-fit', inherited: false, initial: 'fill'),
+    CssPropertyInfo('object-position', inherited: false, initial: '50% 50%'),
     // Flexbox.
     CssPropertyInfo('flex-direction', inherited: false, initial: 'row'),
     CssPropertyInfo('flex-wrap', inherited: false, initial: 'nowrap'),
@@ -432,10 +478,6 @@ abstract final class CssPropertyRegistry {
       'color',
       'background-color',
       'text-decoration-color',
-      'border-top-color',
-      'border-right-color',
-      'border-bottom-color',
-      'border-left-color',
       'outline-color',
     ])
       name: CssValues.isColor,
@@ -527,23 +569,22 @@ abstract final class CssPropertyRegistry {
     // `max-content`, `stretch` and the `-webkit-` forms Chrome accepts) are
     // valid too: `width:600px; width:-webkit-fill-available` fills the
     // containing block, as in Chrome.
-    for (final name in const ['width', 'height', 'min-width', 'min-height'])
-      name: (v) =>
-          CssValues.keyword(v) == 'auto' ||
-          CssValues.sizingKeyword(v) != null ||
-          CssValues.lengthOf(v, negative: false) != null,
-    for (final name in const ['max-width', 'max-height'])
-      name: (v) =>
+    for (final name in _sizes) ...{
+      name: _size,
+      'min-$name': _size,
+      'max-$name': (v) =>
           CssValues.keyword(v) == 'none' ||
           CssValues.sizingKeyword(v) != null ||
           CssValues.lengthOf(v, negative: false) != null,
+    },
     'aspect-ratio': _aspectRatio,
-    for (final side in const ['top', 'right', 'bottom', 'left']) ...{
+    for (final side in _sides) ...{
       'margin-$side': (v) =>
           _single(v, (c) => CssLength.fromComponent(c) != null),
       'padding-$side': (v) => CssValues.lengthOf(v, negative: false) != null,
       'border-$side-width': (v) => CssValues.borderWidthOf(v) != null,
       'border-$side-style': (v) => CssValues.borderStyle(v) != null,
+      'border-$side-color': CssValues.isColor,
     },
     for (final corner in const [
       'top-left',
@@ -554,6 +595,7 @@ abstract final class CssPropertyRegistry {
       'border-$corner-radius': (v) => CssValues.cornerRadius(v) != null,
     'border-collapse': (v) => _keywordIn(v, const {'collapse', 'separate'}),
     'border-spacing': _borderSpacing,
+    'caption-side': (v) => _keywordIn(v, const {'top', 'bottom'}),
     'table-layout': (v) => _keywordIn(v, const {'auto', 'fixed'}),
     'float': (v) => _keywordIn(v, const {
       'none',
@@ -574,6 +616,7 @@ abstract final class CssPropertyRegistry {
       name: (v) =>
           _keywordIn(v, const {'visible', 'hidden', 'clip', 'scroll', 'auto'}),
     'object-fit': (v) => CssValues.objectFit(v) != null,
+    'object-position': (v) => CssValues.objectPosition(v) != null,
     for (final name in const ['flex-grow', 'flex-shrink'])
       name: (v) => CssValues.numberOf(v, min: 0) != null,
     'flex-basis': (v) =>
@@ -582,6 +625,11 @@ abstract final class CssPropertyRegistry {
     for (final name in CssFlexValues.initialValues.keys)
       name: (v) => CssFlexValues.isValid(name, v) ?? false,
   };
+
+  static bool _size(String value) =>
+      CssValues.keyword(value) == 'auto' ||
+      CssValues.sizingKeyword(value) != null ||
+      CssValues.lengthOf(value, negative: false) != null;
 
   static bool _keywordIn(String value, Set<String> keywords) =>
       keywords.contains(CssValues.keyword(value));

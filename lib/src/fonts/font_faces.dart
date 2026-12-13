@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:html/dom.dart' as dom;
 
+import '../config/html_image_providers.dart' show htmlDataUriFits;
+import '../css/css_font_sources.dart';
 import '../css/css_parser.dart';
 import '../css/css_stylesheet.dart';
-import '../css/css_tokenizer.dart';
 import '../css/css_values.dart';
 import '../parsing/html_email_parser.dart';
+import 'html_font_loader.dart';
 
 /// Eligible font declarations and the text they can cover.
 class HtmlFontFaces {
@@ -117,9 +119,10 @@ class HtmlFontFaces {
       if (family == null || source == null) continue;
       final name = CssValues.familyName(CssValues.words(family));
       if (name == null) continue;
-      final sources = _sources(source).toList();
+      final sources = CssFontSources.parse(source).toList();
       if (sources.isEmpty) continue;
       yield HtmlFontFace(
+        rule: rule,
         family: name,
         sources: sources,
         weight: rule.descriptors['font-weight'],
@@ -129,52 +132,61 @@ class HtmlFontFaces {
       );
     }
   }
-
-  static Iterable<HtmlFontFaceSource> _sources(String value) sync* {
-    for (final group in CssValues.commaGroups(value)) {
-      if (group.isEmpty) continue;
-      final url = _url(group.first);
-      if (url == null || url.isEmpty) continue;
-      String? format;
-      if (group.length > 1) {
-        final hint = group[1];
-        if (hint is! CssFunction || hint.name.toLowerCase() != 'format') {
-          continue;
-        }
-        format = _argument(hint)?.toLowerCase();
-        if (format == null) continue;
-      }
-      yield (source: url, format: format);
-    }
-  }
-
-  static String? _url(CssComponentValue item) => switch (item) {
-    CssUrlToken(:final value) => value,
-    CssFunction(:final name) when name.toLowerCase() == 'url' => _argument(
-      item,
-    ),
-    _ => null,
-  };
-
-  static String? _argument(CssFunction function) {
-    final values = function.arguments.where(
-      (item) => !CssValues.isWhitespace(item),
-    );
-    if (values.length != 1) return null;
-    return switch (values.single) {
-      CssStringToken(:final value) => value,
-      CssIdentToken(:final value) => value,
-      _ => null,
-    };
-  }
 }
 
 typedef HtmlFontFaceSource = ({String source, String? format});
+
+bool supportsCompressedFonts(TargetPlatform platform) =>
+    kIsWeb ||
+    platform == TargetPlatform.android ||
+    platform == TargetPlatform.iOS;
+
+/// Shared by the renderer and analysis. Checks the declared format and
+/// resolves a source without decoding font bytes or consulting host policy.
+({Uri uri, String? contentId})? resolveFontSource(
+  HtmlFontFaceSource raw,
+  Uri? base,
+  TargetPlatform platform,
+) {
+  if (!CssFontSources.supportsFormat(
+    raw.format,
+    compressed: supportsCompressedFonts(platform),
+  )) {
+    return null;
+  }
+  final source = raw.source;
+  final uri = Uri.tryParse(source);
+  if (uri == null) return null;
+  switch (uri.scheme) {
+    case 'data':
+      return htmlDataUriFits(source, HtmlFontRequest.maxFaceBytes)
+          ? (uri: uri, contentId: null)
+          : null;
+    case 'cid':
+      final id = htmlFontAttachmentId(source);
+      return id == null ? null : (uri: uri, contentId: id);
+    case '' || 'http' || 'https':
+      final resolved = uri.hasScheme
+          ? uri
+          : uri.hasAuthority
+          ? uri.replace(scheme: 'https')
+          : base?.resolveUri(uri);
+      if (resolved == null ||
+          resolved.host.isEmpty ||
+          (resolved.scheme != 'http' && resolved.scheme != 'https')) {
+        return null;
+      }
+      return (uri: resolved, contentId: null);
+    default:
+      return null;
+  }
+}
 
 /// A CSS face and its ordered source candidates.
 @immutable
 class HtmlFontFace {
   const HtmlFontFace({
+    required this.rule,
     required this.family,
     required this.sources,
     this.weight,
@@ -183,6 +195,7 @@ class HtmlFontFace {
     this.media,
   });
 
+  final CssFontFaceRule rule;
   final String family;
   final List<HtmlFontFaceSource> sources;
   final String? weight;

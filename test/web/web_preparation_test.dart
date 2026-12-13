@@ -27,6 +27,30 @@ void main() {
     expect(prepared.analysis, analyzeParsedEmail(prepared.email));
   });
 
+  test('web preparation recognizes WOFF2 without running a loader', () async {
+    const html =
+        '<style>@font-face{font-family:Brand;'
+        'src:url(cid:heading) format("woff2")}</style>'
+        '<p style="font-family:Brand">Heading</p>';
+    final config = HtmlRenderConfig(
+      fontLoader: (_) async => fail('analysis called the host loader'),
+    );
+    final prepared = await prepareHtmlEmail(
+      html,
+      config: config,
+      analyze: true,
+    );
+    expect(
+      prepared.analysis,
+      await analyzeHtmlEmailInIsolate(html, config: config),
+    );
+    expect(
+      prepared.analysis!.resources.single.fontStatus,
+      HtmlFontSourceStatus.eligible,
+    );
+    expect(prepared.analysis!.hasRemoteContent, isFalse);
+  });
+
   test('cancelling fails with HtmlPreparationCancelledException', () async {
     final cancelled = HtmlPreparationCancelToken()..cancel();
     await expectLater(

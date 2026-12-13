@@ -218,14 +218,7 @@ void main() {
           'width',
           1,
         ),
-        for (final name in [
-          'container',
-          'font-face',
-          'import',
-          'keyframes',
-          'namespace',
-          'page',
-        ])
+        for (final name in ['import', 'keyframes', 'namespace', 'page'])
           HtmlUnsupportedFeature(HtmlUnsupportedFeatureKind.atRule, name, 1),
         const HtmlUnsupportedFeature(
           HtmlUnsupportedFeatureKind.element,

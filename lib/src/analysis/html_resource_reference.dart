@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../config/html_image_resolver.dart' show htmlDecideRemoteSource;
+import '../config/html_remote_image_policy.dart';
 import '../parsing/url_normalizer.dart';
 import 'html_tracker_heuristics.dart';
 
@@ -19,8 +21,36 @@ enum HtmlResourceKind {
   /// The computed `list-style-image` of a list item.
   listStyleImage,
 
-  /// An `@font-face` source. The renderer never loads fonts.
+  /// An `@font-face` source. See [HtmlResourceReference.fontStatus].
   font,
+}
+
+/// Static eligibility of one CSS font source. An eligible source can still
+/// be skipped if a cached face or an earlier source satisfies the request.
+enum HtmlFontSourceStatus {
+  /// The host did not supply a font loader.
+  loaderDisabled,
+
+  /// This face does not match the authored CSS, media environment or
+  /// message text, or falls outside the message's font budget.
+  inactive,
+
+  /// The renderer cannot use this format, source syntax or URI. Remote
+  /// fonts also require the default image resolver.
+  unsupported,
+
+  /// The renderer can pass this candidate to the font loader.
+  eligible,
+
+  /// The source also needs permission under the remote image policy.
+  requiresPolicy,
+
+  /// The supplied remote image policy rejects this source.
+  blocked,
+
+  /// The source passes the static checks but the host must rewrite or
+  /// approve the URL before the renderer can request it.
+  requiresRewrite,
 }
 
 /// Where a [HtmlResourceReference] would be loaded from.
@@ -56,7 +86,7 @@ enum HtmlResourceVisibility {
   notRendered,
 }
 
-/// One image-like reference in a message (see `HtmlEmailAnalysis.resources`):
+/// One image or font reference in a message (see `HtmlEmailAnalysis.resources`):
 /// what it is, where it would load from, whether the reader sees it, and
 /// whether it looks like a tracking pixel.
 ///
@@ -77,6 +107,7 @@ class HtmlResourceReference {
     this.dataLength = 0,
     this.contentId,
     this.trackerSignals = const {},
+    this.fontStatus,
   });
 
   /// The URL normalized with [HtmlNormalizedUrl] (`//host` becomes
@@ -124,19 +155,46 @@ class HtmlResourceReference {
   /// [HtmlTrackerHeuristics.classify]).
   final Set<HtmlTrackerSignal> trackerSignals;
 
-  /// Whether the resource is loaded from the network.
+  /// Whether a declared font source is a candidate for the host loader.
+  /// Null for images. Analysis does not invoke the loader or perform I/O.
+  /// It checks the document's own CSS, without host stylesheet overrides.
+  /// For remote candidates, call [fontStatusFor] with the current policy.
+  final HtmlFontSourceStatus? fontStatus;
+
+  /// Evaluates [fontStatus] under [policy] for the default resolver.
+  ///
+  /// This never calls the host URL rewriter, the font loader or the network.
+  /// An eligible font can still be skipped if an earlier source works or
+  /// the renderer already has a cached face. Returns null for images.
+  HtmlFontSourceStatus? fontStatusFor(HtmlRemoteImagePolicy policy) {
+    if (fontStatus != HtmlFontSourceStatus.requiresPolicy) return fontStatus;
+    final source = uri;
+    if (source == null) return HtmlFontSourceStatus.blocked;
+    final rewrite = policy.urlRewriter != null;
+    final decision = htmlDecideRemoteSource(
+      rewrite ? policy.copyWith(clearUrlRewriter: true) : policy,
+      source,
+    );
+    if (decision?.fetch == null) return HtmlFontSourceStatus.blocked;
+    return rewrite
+        ? HtmlFontSourceStatus.requiresRewrite
+        : HtmlFontSourceStatus.eligible;
+  }
+
+  /// Whether the URL refers to a network resource.
   bool get isRemote => origin == HtmlResourceOrigin.remote;
 
   /// Whether the resource is remote and has a tracker signal.
   bool get isLikelyTracker => isRemote && trackerSignals.isNotEmpty;
 
-  /// Whether this renderer would request the resource once remote images
-  /// are allowed: it is not a font and it is rendered. (Chrome fetches a
-  /// `display: none` `<img>` but not a `display: none` background; this
-  /// renderer builds neither.)
-  bool get rendererLoads =>
-      kind != HtmlResourceKind.font &&
-      visibility != HtmlResourceVisibility.notRendered;
+  /// Whether the renderer may request this resource once remote content
+  /// is allowed. This is a prediction, independent of current consent.
+  /// Individual hosts, the cache and earlier font alternatives can still
+  /// prevent a request.
+  bool get rendererLoads => kind == HtmlResourceKind.font
+      ? fontStatus == HtmlFontSourceStatus.eligible ||
+            fontStatus == HtmlFontSourceStatus.requiresPolicy
+      : visibility != HtmlResourceVisibility.notRendered;
 
   @override
   bool operator ==(Object other) =>
@@ -152,6 +210,7 @@ class HtmlResourceReference {
       other.linkHref == linkHref &&
       other.dataLength == dataLength &&
       other.contentId == contentId &&
+      other.fontStatus == fontStatus &&
       setEquals(other.trackerSignals, trackerSignals);
 
   @override
@@ -167,6 +226,7 @@ class HtmlResourceReference {
     linkHref,
     dataLength,
     contentId,
+    fontStatus,
     Object.hashAllUnordered(trackerSignals),
   );
 
@@ -242,7 +302,9 @@ HtmlResourceUrl describeResourceUrl(String raw) {
       try {
         id = Uri.decodeComponent(id);
       } on ArgumentError {
-        // Keep the raw id.
+        // Keep the raw id for malformed percent escapes.
+      } on FormatException {
+        // Keep the raw id for malformed UTF-8.
       }
       id = id.trim();
       if (id.startsWith('<')) id = id.substring(1);

@@ -501,6 +501,7 @@ void main() {
             'max-height:0px;max-width:0px;opacity:0;overflow:hidden',
       ),
       ('max-height:0', 'max-height:0;overflow:hidden'),
+      ('max-block-size:0', 'max-block-size:0;overflow:hidden'),
       ('opacity:0', 'opacity:0'),
       ('visibility:hidden', 'visibility:hidden'),
       ('tiny transparent text', 'font-size:1px;color:transparent'),

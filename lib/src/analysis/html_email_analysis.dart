@@ -8,10 +8,12 @@ import '../config/html_image_resolver.dart';
 import '../config/html_media_features.dart';
 import '../config/html_render_config.dart';
 import '../css/css_background_values.dart';
+import '../css/css_font_sources.dart';
 import '../css/css_length.dart';
 import '../css/css_media_query.dart';
-import '../css/css_parser.dart';
 import '../css/html_style.dart';
+import '../fonts/font_faces.dart';
+import '../fonts/html_font_loader.dart';
 import '../images/srcset.dart';
 import '../parsing/html_email_parser.dart';
 import '../parsing/html_sanitizer.dart';
@@ -28,6 +30,7 @@ import 'html_message_sections.dart';
 import 'html_plain_text.dart';
 import 'html_resource_reference.dart';
 import 'html_tracker_heuristics.dart';
+import 'inline_css_diagnostics.dart';
 
 /// A link of an analysed message (see [HtmlEmailAnalysis.links]).
 @immutable
@@ -110,7 +113,7 @@ enum HtmlAnalysisWarningKind {
   /// `<link rel="stylesheet">` or `@import`, which are never fetched.
   remoteStylesheetIgnored,
 
-  /// `@font-face` with a `url()`, which is never loaded.
+  /// `@font-face` with a `url()` while the host has no font loader.
   remoteFontIgnored,
 
   /// Relative image sources or links while the message has no document
@@ -315,13 +318,12 @@ class HtmlEmailAnalysis {
   /// The message's `<title>` (the Subject header stays authoritative).
   String? get title => facts.title;
 
-  /// The [resources] loaded from the network.
+  /// The [resources] with a network origin, including inactive sources.
   List<HtmlResourceReference> get remoteResources =>
       List.unmodifiable(resources.where((resource) => resource.isRemote));
 
-  /// Whether a remote resource would be loaded by the renderer: when to
-  /// show a "images hidden — show images" banner (Gmail, Apple Mail's
-  /// "Load Remote Content", Outlook).
+  /// Whether any remote image or font is a candidate for loading.
+  /// For the rendered view's blocked images use `onImageReport`.
   bool get hasRemoteContent =>
       resources.any((resource) => resource.isRemote && resource.rendererLoads);
 
@@ -413,12 +415,12 @@ class HtmlEmailAnalysis {
 /// [HtmlRenderConfig.maxCssRules], [HtmlRenderConfig.maxCssMatchVisits],
 /// [HtmlRenderConfig.baseFontSize], [HtmlRenderConfig.autoLinkify],
 /// [HtmlRenderConfig.linkDetector], [HtmlRenderConfig.mediaFeatures],
-/// [HtmlRenderConfig.documentDirection] and [HtmlRenderConfig.baseUri].
-/// Callbacks, builders, the image
-/// resolver and element handlers are ignored (an element with a custom
-/// handler is analysed as plain HTML), so the result never depends on the
-/// image consent: the same analysis serves before and after the user
-/// allows remote images.
+/// [HtmlRenderConfig.documentDirection], [HtmlRenderConfig.baseUri] and the
+/// presence of a [HtmlRenderConfig.fontLoader]. For fonts only, analysis
+/// also checks for a [DefaultHtmlImageResolver] and its fallback base URI.
+/// No resolver, font loader, URL rewriter, builder or element handler is
+/// invoked. The result is independent of consent. Use
+/// [HtmlResourceReference.fontStatusFor] to check the current policy.
 ///
 /// It is pure computation: no bindings, image cache, platform channels,
 /// network or file access, and nothing is logged. It never throws: a
@@ -428,7 +430,7 @@ class HtmlEmailAnalysis {
 ///
 /// ```dart
 /// final analysis = analyzeHtmlEmail(html);
-/// // Offer "Show images" only when something would load.
+/// // Check for remote content before deciding whether to ask for consent.
 /// final showBanner = analysis.hasRemoteContent;
 /// // An inbox row.
 /// final snippet = analysis.previewText;
@@ -448,7 +450,12 @@ HtmlEmailAnalysis analyzeHtmlEmail(
   String html, {
   HtmlRenderConfig config = const HtmlRenderConfig(),
   HtmlAnalysisOptions options = const HtmlAnalysisOptions(),
-}) => _analyzeSource(html, analysisConfigOf(config), options, null);
+}) => _analyzeSource(
+  html,
+  analysisConfigOf(config),
+  options,
+  HtmlAnalysisEnvironment.of(config),
+);
 
 /// Analyses an already parsed [email] (see [analyzeHtmlEmail]) without
 /// parsing it again. [config] should be the one [email] was parsed with
@@ -457,7 +464,12 @@ HtmlEmailAnalysis analyzeParsedEmail(
   ParsedEmail email, {
   HtmlRenderConfig config = const HtmlRenderConfig(),
   HtmlAnalysisOptions options = const HtmlAnalysisOptions(),
-}) => _analyzeParsedSafely(email, analysisConfigOf(config), options, null);
+}) => analyzePreparedEmail(
+  email,
+  analysisConfigOf(config),
+  options,
+  HtmlAnalysisEnvironment.of(config),
+);
 
 /// [analyzeHtmlEmail] on a background isolate (on the web, in a
 /// microtask).
@@ -478,7 +490,7 @@ Future<HtmlEmailAnalysis> analyzeHtmlEmailInIsolate(
     html,
     _SendableConfig.of(config),
     options,
-    defaultTargetPlatform,
+    HtmlAnalysisEnvironment.of(config),
   );
   if (kIsWeb) return Future.microtask(() => _runAnalysis(request));
   return _runInIsolate(request);
@@ -494,17 +506,37 @@ HtmlEmailAnalysis _runAnalysis(_AnalysisRequest request) => _analyzeSource(
   request.html,
   request.config.toConfig(),
   request.options,
-  request.platform,
+  request.environment,
 );
 
 /// What an analysis isolate receives: plain data only.
 final class _AnalysisRequest {
-  _AnalysisRequest(this.html, this.config, this.options, this.platform);
+  _AnalysisRequest(this.html, this.config, this.options, this.environment);
 
   final String html;
   final _SendableConfig config;
   final HtmlAnalysisOptions options;
+  final HtmlAnalysisEnvironment environment;
+}
+
+/// The caller's platform and font capabilities, without retaining the host
+/// resolver, font loader or any attachment bytes.
+@internal
+final class HtmlAnalysisEnvironment {
+  HtmlAnalysisEnvironment.of(HtmlRenderConfig config)
+    : platform = defaultTargetPlatform,
+      hasFontLoader = config.fontLoader != null,
+      supportsRemoteFonts = config.imageResolver is DefaultHtmlImageResolver,
+      fontBaseUri = switch (config.imageResolver) {
+        final DefaultHtmlImageResolver r when config.fontLoader != null =>
+          r.baseUri,
+        _ => null,
+      };
+
   final TargetPlatform platform;
+  final bool hasFontLoader;
+  final bool supportsRemoteFonts;
+  final Uri? fontBaseUri;
 }
 
 /// The fields of [HtmlRenderConfig] the analysis reads.
@@ -523,7 +555,6 @@ final class _SendableConfig {
       linkDetector = config.linkDetector,
       mediaFeatures = config.mediaFeatures,
       documentDirection = config.documentDirection,
-      hasFontLoader = config.fontLoader != null,
       baseUri = config.baseUri;
 
   final HtmlSanitizer sanitizer;
@@ -539,7 +570,6 @@ final class _SendableConfig {
   final HtmlLinkDetector? linkDetector;
   final HtmlMediaFeatures? mediaFeatures;
   final TextDirection? documentDirection;
-  final bool hasFontLoader;
   final Uri? baseUri;
 
   HtmlRenderConfig toConfig() => HtmlRenderConfig(
@@ -556,7 +586,6 @@ final class _SendableConfig {
     linkDetector: linkDetector,
     mediaFeatures: mediaFeatures,
     documentDirection: documentDirection,
-    fontLoader: hasFontLoader ? (_) async => null : null,
     baseUri: baseUri,
   );
 }
@@ -571,7 +600,7 @@ HtmlEmailAnalysis _analyzeSource(
   String html,
   HtmlRenderConfig config,
   HtmlAnalysisOptions options,
-  TargetPlatform? platform,
+  HtmlAnalysisEnvironment environment,
 ) {
   try {
     // Inline data: images have their own allowance, as in the view.
@@ -594,7 +623,7 @@ HtmlEmailAnalysis _analyzeSource(
     } on HtmlContentLimitException catch (exception) {
       return _rejected(exception, html, config, options);
     }
-    return _analyzeParsed(email, config, options, platform);
+    return _analyzeParsed(email, config, options, environment);
   } catch (error, stack) {
     _reportFailure(error, stack);
     return _fallback(
@@ -605,14 +634,16 @@ HtmlEmailAnalysis _analyzeSource(
   }
 }
 
-HtmlEmailAnalysis _analyzeParsedSafely(
+/// Analyses a document with the same plain inputs on either isolate.
+@internal
+HtmlEmailAnalysis analyzePreparedEmail(
   ParsedEmail email,
   HtmlRenderConfig config,
   HtmlAnalysisOptions options,
-  TargetPlatform? platform,
+  HtmlAnalysisEnvironment environment,
 ) {
   try {
-    return _analyzeParsed(email, config, options, platform);
+    return _analyzeParsed(email, config, options, environment);
   } catch (error, stack) {
     _reportFailure(error, stack);
     String text;
@@ -732,23 +763,24 @@ HtmlEmailAnalysis _analyzeParsed(
   ParsedEmail email,
   HtmlRenderConfig config,
   HtmlAnalysisOptions options,
-  TargetPlatform? platform,
+  HtmlAnalysisEnvironment environment,
 ) {
   final context = HtmlAnalysisContext(
     email,
     config,
     width: options.width,
     colorScheme: options.colorScheme,
-    platform: platform,
+    platform: environment.platform,
   );
-  return _Analyzer(context, options).run();
+  return _Analyzer(context, options, environment).run();
 }
 
 final class _Analyzer {
-  _Analyzer(this.context, this.options);
+  _Analyzer(this.context, this.options, this.environment);
 
   final HtmlAnalysisContext context;
   final HtmlAnalysisOptions options;
+  final HtmlAnalysisEnvironment environment;
 
   HtmlRenderConfig get config => context.config;
   ParsedEmail get email => context.email;
@@ -858,7 +890,12 @@ final class _Analyzer {
       media: context.resolver.mediaEnvironment,
     );
     // Unsupported features.
-    final features = _unsupportedFeatures(facts, walk.inlineDiagnostics);
+    final features = options.inlineCssDiagnostics
+        ? InlineCssDiagnostics.forDocument(
+            email,
+            collected: walk.inlineDiagnostics,
+          )
+        : facts.unsupportedFeatures;
     // Limits.
     final limits = <HtmlContentLimit>{
       ...email.limits.applied,
@@ -993,29 +1030,6 @@ final class _Analyzer {
 
   static final RegExp _anyCollapsible = RegExp(r'[ \t\n\r\f]+');
 
-  List<HtmlUnsupportedFeature> _unsupportedFeatures(
-    HtmlDocumentFacts facts,
-    CssParseDiagnostics? inline,
-  ) {
-    if (inline == null ||
-        (inline.unknownProperties.isEmpty && inline.rejectedValues.isEmpty)) {
-      return facts.unsupportedFeatures;
-    }
-    final counts = <(HtmlUnsupportedFeatureKind, String), int>{
-      for (final feature in facts.unsupportedFeatures)
-        (feature.kind, feature.name): feature.count,
-    };
-    void add(HtmlUnsupportedFeatureKind kind, Map<String, int> entries) {
-      for (final MapEntry(:key, :value) in entries.entries) {
-        counts[(kind, key)] = (counts[(kind, key)] ?? 0) + value;
-      }
-    }
-
-    add(HtmlUnsupportedFeatureKind.cssProperty, inline.unknownProperties);
-    add(HtmlUnsupportedFeatureKind.cssValue, inline.rejectedValues);
-    return HtmlUnsupportedFeature.listOf(counts);
-  }
-
   List<HtmlAnalysisWarning> _warnings(
     HtmlDocumentFacts facts,
     _DocumentWalk walk,
@@ -1074,7 +1088,7 @@ final class _Analyzer {
           HtmlAnalysisWarningKind.remoteStylesheetIgnored,
           stylesheets,
         ),
-      if (fonts > 0 && config.fontLoader == null)
+      if (fonts > 0 && !environment.hasFontLoader)
         HtmlAnalysisWarning(HtmlAnalysisWarningKind.remoteFontIgnored, fonts),
       if (walk.relativeWithoutBase > 0)
         HtmlAnalysisWarning(
@@ -1119,7 +1133,7 @@ final class _DocumentWalk {
   int relativeWithoutBase = 0;
   int fontsWithUrl = 0;
   final List<String> failedDetectors = [];
-  CssParseDiagnostics? inlineDiagnostics;
+  InlineCssDiagnostics? inlineDiagnostics;
 
   /// Positions of content outside sections: the first and the last.
   int? _firstContent;
@@ -1174,7 +1188,9 @@ final class _DocumentWalk {
 
   void run() {
     _fonts();
-    if (options.inlineCssDiagnostics) inlineDiagnostics = CssParseDiagnostics();
+    if (options.inlineCssDiagnostics) {
+      inlineDiagnostics = InlineCssDiagnostics.start(context.email);
+    }
     final nodes = order.nodes;
     // Open anchors and code elements, by the last index of their subtree.
     final anchors = <(int, dom.Element)>[];
@@ -1200,11 +1216,7 @@ final class _DocumentWalk {
       if (node is! dom.Element) continue;
       final state = context.stateOf(node);
       final tag = node.localName;
-      final style = node.attributes['style'];
-      final diagnostics = inlineDiagnostics;
-      if (diagnostics != null && style != null && style.isNotEmpty) {
-        CssParser.parseInlineDeclarations(style, diagnostics: diagnostics);
-      }
+      inlineDiagnostics?.visit(node);
       final anchor = anchors.isEmpty ? null : anchors.last.$2;
       switch (tag) {
         case 'img':
@@ -1244,47 +1256,66 @@ final class _DocumentWalk {
   }
 
   void _fonts() {
+    if (context.email.stylesheet.fontFaces.isEmpty) return;
+    final enabled = analyzer.environment.hasFontLoader;
+    final active = enabled
+        ? HtmlFontFaces.of(context.email)
+              .matching(null, context.resolver.mediaEnvironment)
+              .take(HtmlFontRequest.maxFacesPerMessage)
+              .map((face) => face.rule)
+              .toSet()
+        : null;
     for (final face in context.email.stylesheet.fontFaces) {
       final source = face.descriptors['src'];
       if (source == null) continue;
-      final urls = _cssUrls(source);
-      if (urls.isEmpty) continue;
-      fontsWithUrl++;
-      for (final url in urls) {
-        _resource(url, HtmlResourceKind.font);
+      var counted = false;
+      for (final candidate in CssFontSources.parse(
+        source,
+        includeUnsupported: true,
+      )) {
+        if (!counted) fontsWithUrl++;
+        counted = true;
+        final resolved = enabled
+            ? resolveFontSource(
+                candidate,
+                _fontBase,
+                analyzer.environment.platform,
+              )
+            : null;
+        final status = _fontStatus(resolved?.uri, active?.contains(face));
+        // Use the loader's policy URI and attachment key. Image normalization
+        // can discard valid IPv6 literals or trim spaces in a decoded CID.
+        if (resolved != null && resolved.uri.scheme != 'data') {
+          final uri = resolved.uri;
+          _add(
+            HtmlResourceReference(
+              url: uri.toString(),
+              uri: uri,
+              kind: HtmlResourceKind.font,
+              origin: uri.scheme == 'cid'
+                  ? HtmlResourceOrigin.attachment
+                  : HtmlResourceOrigin.remote,
+              contentId: resolved.contentId,
+              fontStatus: status,
+            ),
+          );
+          continue;
+        }
+        _resource(candidate.source, HtmlResourceKind.font, fontStatus: status);
       }
     }
   }
 
-  /// The `url()` arguments in a CSS value, scanned linearly.
-  static List<String> _cssUrls(String value) {
-    final urls = <String>[];
-    final lower = value.toLowerCase();
-    var at = lower.indexOf('url(');
-    while (at >= 0) {
-      var i = at + 4;
-      while (i < value.length && value.codeUnitAt(i) <= 0x20) {
-        i++;
-      }
-      if (i >= value.length) break;
-      final quote = value.codeUnitAt(i);
-      int end;
-      String url;
-      if (quote == 0x22 || quote == 0x27) {
-        end = value.indexOf(String.fromCharCode(quote), i + 1);
-        if (end < 0) break;
-        url = value.substring(i + 1, end);
-        end = value.indexOf(')', end);
-        if (end < 0) end = value.length;
-      } else {
-        end = value.indexOf(')', i);
-        if (end < 0) end = value.length;
-        url = value.substring(i, end).trim();
-      }
-      if (url.isNotEmpty) urls.add(url);
-      at = lower.indexOf('url(', end);
+  HtmlFontSourceStatus _fontStatus(Uri? uri, bool? active) {
+    if (active == null) return HtmlFontSourceStatus.loaderDisabled;
+    if (uri == null) return HtmlFontSourceStatus.unsupported;
+    if (!active) return HtmlFontSourceStatus.inactive;
+    if (uri.scheme == 'data' || uri.scheme == 'cid') {
+      return HtmlFontSourceStatus.eligible;
     }
-    return urls;
+    return analyzer.environment.supportsRemoteFonts
+        ? HtmlFontSourceStatus.requiresPolicy
+        : HtmlFontSourceStatus.unsupported;
   }
 
   HtmlResourceVisibility _visibility(HtmlElementState state) =>
@@ -1303,11 +1334,12 @@ final class _DocumentWalk {
     String? alt,
     String? linkHref,
     bool relativeSize = false,
+    HtmlFontSourceStatus? fontStatus,
   }) {
     var described = describeResourceUrl(raw);
     // A relative URL loads from the document base, as the view requests it
     // (`HtmlImageRequest.documentBaseUri`, then the resolver's own base).
-    final base = _resourceBase;
+    final base = kind == HtmlResourceKind.font ? _fontBase : _resourceBase;
     if (described.origin == HtmlResourceOrigin.relative &&
         base != null &&
         described.url.isNotEmpty) {
@@ -1339,6 +1371,7 @@ final class _DocumentWalk {
         linkHref: linkHref,
         dataLength: described.dataLength,
         contentId: described.contentId,
+        fontStatus: fontStatus,
         trackerSignals: image
             ? HtmlTrackerHeuristics.classify(
                 described.uri,
@@ -1362,6 +1395,9 @@ final class _DocumentWalk {
     final href = anchor?.attributes['href'];
     return href == null ? null : _scope.describe(href, text: '').url;
   }
+
+  /// A font can also use the default resolver's own base URI.
+  late final Uri? _fontBase = _resourceBase ?? analyzer.environment.fontBaseUri;
 
   /// What relative resource URLs resolve against: the document base, else
   /// the default resolver's own `baseUri` (absolute `http` or `https`).

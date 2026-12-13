@@ -321,6 +321,35 @@ final class CssMediaQueryList extends CssMediaQuery {
   /// The number of queries in the list.
   int get length => _queries.length;
 
+  /// Whether a container condition has a usable branch. Unknown tests have
+  /// no dependency bits, so the width bit alone misses `width and style(...)`.
+  /// A known alternative in an `or` can still match.
+  bool get hasUsableContainerCondition => _queries.any((query) {
+    final condition = query.condition;
+    return query.type == null &&
+        condition != null &&
+        _canYield(condition, true);
+  });
+
+  // Follow the same three-valued logic as evaluate(), without assuming any
+  // particular container width or trying to solve numeric constraints.
+  static bool _canYield(_Node node, bool expected) {
+    switch (node) {
+      case _Unknown():
+        return false;
+      case _Not(:final child):
+        return _canYield(child, !expected);
+      case _And(:final children):
+      case _Or(:final children):
+        bool possible(_Node child) => _canYield(child, expected);
+        return (node is _And) == expected
+            ? children.every(possible)
+            : children.any(possible);
+      case _RangeFeature() || _KeywordFeature():
+        return true;
+    }
+  }
+
   @override
   bool matches(CssMediaEnvironment environment) {
     if (_queries.isEmpty) return true;

@@ -12,20 +12,24 @@ enum HtmlUnsupportedFeatureKind {
   /// `clip-path`. The name is lower case.
   cssProperty,
 
-  /// A value of a supported CSS property that the renderer rejected, so an
-  /// earlier valid declaration (or the default) applies instead. The name
+  /// An unsupported value of a known CSS property. The renderer can fall back
+  /// to an earlier declaration, a default value or a simpler layout. The name
   /// is the property's.
   cssValue,
 
   /// An at-rule that has no effect: `@import` (never fetched),
-  /// `@keyframes`, `@page`, `@container`, `@namespace`, `@font-face`
-  /// (collected, never loaded) and unknown at-rules. The name is the rule's
-  /// name without the `@`.
+  /// `@keyframes`, `@page`, `@namespace`, unsupported container queries
+  /// and font faces, or an unknown at-rule. The name excludes the `@`.
   atRule,
 
   /// An element the sanitizer removed, such as `script`, `iframe` or a form
   /// control. The name is the tag.
   element,
+
+  /// A selector skipped by the static renderer. The name is a known
+  /// pseudo-element or pseudo-class (`::before`, `:hover`), `invalid-list`
+  /// for a rejected selector list, or `limit` for an oversized selector.
+  cssSelector,
 }
 
 /// One authored feature the renderer ignores, with how often the message
@@ -42,7 +46,7 @@ class HtmlUnsupportedFeature {
   /// What kind of feature [name] is.
   final HtmlUnsupportedFeatureKind kind;
 
-  /// The property, at-rule (without `@`) or tag name, lower case.
+  /// The property, at-rule (without `@`), tag or selector reason, lower case.
   final String name;
 
   /// How many times the message uses it.

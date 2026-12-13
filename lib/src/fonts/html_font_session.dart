@@ -306,40 +306,26 @@ class _SourcePlan {
     DefaultHtmlImageResolver? resolver,
     Uri? base,
   ) {
-    if (!_fontFormat(raw.format)) return null;
-    final source = raw.source;
-    final uri = Uri.tryParse(source);
+    final uri = resolveFontSource(raw, base, defaultTargetPlatform)?.uri;
     if (uri == null) return null;
-    switch (uri.scheme.toLowerCase()) {
+    switch (uri.scheme) {
       case 'data':
-        return htmlDataUriFits(source, HtmlFontRequest.maxFaceBytes)
-            ? _SourcePlan(raw, HtmlFontSourceKind.inline)
-            : null;
+        return _SourcePlan(raw, HtmlFontSourceKind.inline);
       case 'cid':
-        return htmlFontAttachmentId(source) == null
-            ? null
-            : _SourcePlan(
-                raw,
-                HtmlFontSourceKind.attachment,
-                resolver: resolver,
-              );
-      case '' || 'http' || 'https':
+        return _SourcePlan(
+          raw,
+          HtmlFontSourceKind.attachment,
+          resolver: resolver,
+        );
+      default:
         if (resolver == null) return null;
-        final resolved = uri.hasScheme
-            ? uri
-            : uri.hasAuthority
-            ? uri.replace(scheme: 'https')
-            : base?.resolveUri(uri);
-        if (resolved == null) return null;
         final decision = htmlDecideRemoteSource(
           resolver.effectiveRemoteImages,
-          resolved,
+          uri,
         );
         return decision?.fetch == null
             ? null
             : _SourcePlan(raw, HtmlFontSourceKind.remote, remote: decision);
-      default:
-        return null;
     }
   }
 
@@ -388,22 +374,7 @@ class _SourcePlan {
   }
 }
 
-bool get _compressedFonts =>
-    kIsWeb ||
-    defaultTargetPlatform == TargetPlatform.android ||
-    defaultTargetPlatform == TargetPlatform.iOS;
-
-bool _fontFormat(String? hint) {
-  if (hint == null) return true;
-  final format = hint.endsWith('-variations')
-      ? hint.substring(0, hint.length - '-variations'.length)
-      : hint;
-  return switch (format) {
-    'truetype' || 'opentype' || 'collection' => true,
-    'woff' || 'woff2' => _compressedFonts,
-    _ => false,
-  };
-}
+bool get _compressedFonts => supportsCompressedFonts(defaultTargetPlatform);
 
 bool _fontMagic(Uint8List bytes) {
   if (bytes.length < 4) return false;

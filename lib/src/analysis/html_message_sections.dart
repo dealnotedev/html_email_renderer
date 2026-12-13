@@ -2042,10 +2042,14 @@ final class _OutlookDesktopQuote extends HtmlQuoteDetector {
       return value == null || value == 'none' || value == 'hidden';
     }
 
+    // This detector runs without inherited direction or computed styles.
+    // A border on either inline edge makes the divider ambiguous.
     if (side('top') != 'solid' ||
         !none('right') ||
         !none('bottom') ||
-        !none('left')) {
+        !none('left') ||
+        !none('inline-start') ||
+        !none('inline-end')) {
       return null;
     }
     final lines = _headerLines(element);

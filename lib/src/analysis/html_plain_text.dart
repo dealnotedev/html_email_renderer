@@ -8,6 +8,7 @@ import '../config/html_render_config.dart';
 import '../css/css_length.dart';
 import '../css/css_media_query.dart';
 import '../css/css_selector.dart';
+import '../css/css_user_styles.dart';
 import '../css/html_style.dart';
 import '../css/list_counter_styles.dart';
 import '../css/style_resolver.dart';
@@ -199,31 +200,44 @@ final class HtmlElementState {
 @internal
 final class HtmlAnalysisContext {
   /// A context for [email] at [width], with the `prefers-color-scheme`
-  /// [colorScheme].
+  /// [colorScheme]. A view may supply the inputs of its current layout.
+  /// Keep the analysis resolver and its selector budget independent.
   HtmlAnalysisContext(
     this.email,
     this.config, {
     required this.width,
     this.colorScheme = Brightness.light,
     TargetPlatform? platform,
-  }) : rootStyle = HtmlStyle(
-         textDirection: config.effectiveDocumentDirection,
-         fontSize: config.baseFontSize,
-         color: const Color(0xff000000),
-         lineHeight: config.defaultLineHeight,
-       ) {
+    HtmlStyle? layoutRootStyle,
+    CssMediaEnvironment? media,
+    CssUserStyles? userStyles,
+    Set<String> emulatedRootAttributes = const {},
+  }) : rootStyle =
+           layoutRootStyle ??
+           HtmlStyle(
+             textDirection: config.effectiveDocumentDirection,
+             fontSize: config.baseFontSize,
+             color: const Color(0xff000000),
+             lineHeight: config.defaultLineHeight,
+           ) {
     resolver = StyleResolver(
       stylesheet: email.stylesheet,
       rootStyle: rootStyle,
       availableWidth: width,
       brightness: colorScheme,
-      matchContext: CssMatchContext(maxVisits: config.maxCssMatchVisits),
-      media: CssMediaEnvironment.resolve(
-        width: width,
-        colorScheme: colorScheme,
-        overrides: config.mediaFeatures,
-        platform: platform,
+      matchContext: CssMatchContext(
+        maxVisits: config.maxCssMatchVisits,
+        emulatedRootAttributes: emulatedRootAttributes,
       ),
+      userStyles: userStyles,
+      media:
+          media ??
+          CssMediaEnvironment.resolve(
+            width: width,
+            colorScheme: colorScheme,
+            overrides: config.mediaFeatures,
+            platform: platform,
+          ),
       linkColor: config.linkColor,
       documentColorScheme: email.colorScheme,
     );

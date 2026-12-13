@@ -59,7 +59,8 @@ export 'src/config/html_render_config.dart';
 export 'src/config/html_accessibility_config.dart';
 export 'src/config/html_email_localizations.dart'
     show DefaultHtmlEmailLocalizations, HtmlEmailLocalizations;
-export 'src/config/html_color_transform.dart' hide htmlRaiseColorContrast;
+export 'src/config/html_color_transform.dart'
+    hide htmlCapGradientStop, htmlRaiseColorContrast;
 export 'src/config/html_image_resolver.dart'
     hide HtmlRemoteSourceDecision, htmlDecideRemoteSource;
 export 'src/config/html_image_info.dart';
@@ -129,6 +130,7 @@ export 'src/analysis/html_quote_text.dart';
 export 'src/analysis/html_render_report.dart';
 export 'src/analysis/html_resource_reference.dart'
     show
+        HtmlFontSourceStatus,
         HtmlResourceKind,
         HtmlResourceOrigin,
         HtmlResourceReference,

@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show internal;
 
 import 'css_declaration_expander.dart';
+import 'css_font_sources.dart';
+import 'css_logical_properties.dart';
 import 'css_property_registry.dart';
 import 'css_selector.dart';
 import 'css_stylesheet.dart';
@@ -39,7 +41,7 @@ class CssParser {
   /// stylesheet. Parsing stops once more than [maxRules] rules exist.
   ///
   /// [diagnostics], when given, collects what the renderer ignores
-  /// (unknown properties, rejected values, at-rules without effect).
+  /// (unknown properties, unsupported values, selectors and at-rules).
   static CssStylesheet parseStyleBlocks(
     Iterable<(String, String?)> blocks, {
     int? maxRules,
@@ -117,24 +119,27 @@ class CssParser {
             : {prop: value};
       } else {
         declarations = CssDeclarationExpander.expand(prop, value);
-        diagnostics?._declaration(prop, accepted: declarations != null);
       }
+      diagnostics?._declaration(prop, value, accepted: declarations != null);
       if (declarations == null) continue;
       // Within one block, `!important` beats a later normal declaration of the
       // same property regardless of source order (`color:red!important;
       // color:blue` stays red), matching the cascade.
       for (final entry in declarations.entries) {
-        if (!hadImportant && important.contains(entry.key)) continue;
+        // Physical and logical sizes compete as a single property. Keep
+        // the author's spelling above for validation and diagnostics.
+        final key = CssLogicalProperties.physical(entry.key);
+        if (!hadImportant && important.contains(key)) continue;
         // Reinsertion also preserves order for overlapping supported properties
         // that haven't been expanded (for example font and font-size).
-        values.remove(entry.key);
-        values[entry.key] = entry.value;
+        values.remove(key);
+        values[key] = entry.value;
         if (deferred) {
-          pending[entry.key] = prop;
+          pending[key] = prop;
         } else {
-          pending.remove(entry.key);
+          pending.remove(key);
         }
-        if (hadImportant) important.add(entry.key);
+        if (hadImportant) important.add(key);
       }
     }
     return CssDecls(values, important, pending);
@@ -429,7 +434,12 @@ final class _StylesheetBuilder {
     if (j >= end) return end;
     final blockEnd = math.min(_t.closeOf(j), end);
     final next = math.min(blockEnd + 1, end);
-    final selectors = CssSelector.parseList(_t, start, j);
+    final selectors = CssSelector.parseList(
+      _t,
+      start,
+      j,
+      onIgnored: diagnostics?._selector,
+    );
     if (selectors == null || selectors.isEmpty) return next;
     final declarations = CssParser.declarationBlock(
       _t,
@@ -470,19 +480,23 @@ final class _StylesheetBuilder {
     }
     final preludeEnd = math.min(j, end);
     final hasBlock = j < end && _t[j].type == CssTokenType.leftBrace;
-    diagnostics?._atRule(name);
     if (!hasBlock) {
       // Statement at-rules: `@layer a, b;` declares layer order; `@import`,
       // `@namespace` and `@charset` have no effect here.
       if (name == 'layer') {
         _declareLayers(start + 1, preludeEnd, layer, media);
+      } else if (name != 'charset') {
+        diagnostics?._atRule(name);
       }
       return math.min(j + 1, end);
     }
     final blockStart = j + 1;
     final blockEnd = math.min(_t.closeOf(j), end);
     final next = math.min(blockEnd + 1, end);
-    if (depth >= _maxDepth) return next;
+    if (depth >= _maxDepth) {
+      diagnostics?._atRule(name);
+      return next;
+    }
     switch (name) {
       case 'media':
         final query = CssMediaQueryList.parseTokens(_t, start + 1, preludeEnd);
@@ -503,19 +517,26 @@ final class _StylesheetBuilder {
           _ruleList(blockStart, blockEnd, media, target, depth + 1);
         }
       case 'font-face':
-        if (_containers.isNotEmpty) break;
+        if (_containers.isNotEmpty) {
+          diagnostics?._atRule(name);
+          break;
+        }
         final descriptors = <String, String>{};
         _declarationList(_t, blockStart, blockEnd, (declaration) {
           descriptors[cssAsciiLowerCase(declaration.name)] = declaration.value;
         });
-        if (descriptors.isNotEmpty) {
-          _fontFaces.add(
-            CssFontFaceRule(Map.unmodifiable(descriptors), media: media),
-          );
-        }
+        final face = CssFontFaceRule(
+          Map.unmodifiable(descriptors),
+          media: media,
+        );
+        if (descriptors.isNotEmpty) _fontFaces.add(face);
+        diagnostics?._fontFace(face);
       case 'container':
         var from = _t.skipWhitespace(start + 1, preludeEnd);
-        if (from >= preludeEnd) break;
+        if (from >= preludeEnd) {
+          diagnostics?._atRule(name);
+          break;
+        }
         final String? containerName;
         if (_t[from] case CssIdentToken(
           :final value,
@@ -526,7 +547,13 @@ final class _StylesheetBuilder {
           containerName = null;
         }
         final query = CssMediaQueryList.parseTokens(_t, from, preludeEnd);
-        if (query.dependencies != CssMediaDependency.width) break;
+        if (query.dependencies != CssMediaDependency.width) {
+          diagnostics?._atRule(name);
+          break;
+        }
+        if (diagnostics != null && !query.hasUsableContainerCondition) {
+          diagnostics?._atRule(name);
+        }
         final enclosing = _containers;
         _containers = [...enclosing, CssContainerQuery(containerName, query)];
         try {
@@ -535,7 +562,7 @@ final class _StylesheetBuilder {
           _containers = enclosing;
         }
       default:
-        break;
+        diagnostics?._atRule(name);
     }
     return next;
   }
@@ -680,19 +707,26 @@ final class _StylesheetBuilder {
 
 /// Collects what a stylesheet or declaration block uses that the renderer
 /// ignores: unknown properties, values a supported property rejected, and
-/// at-rules without effect. Vendor-prefixed, `mso-` and custom names are
+/// ignored selectors and at-rules. Vendor-prefixed, `mso-` and custom names are
 /// never recorded. Internal to the package.
 @internal
 final class CssParseDiagnostics {
   /// Unknown property names (lower case) with their counts.
   final Map<String, int> unknownProperties = {};
 
-  /// Supported properties whose value was rejected, with their counts.
+  /// Supported properties with unsupported values, with their counts.
   final Map<String, int> rejectedValues = {};
 
   /// At-rules without effect (names without `@`, lower case), with their
   /// counts.
   final Map<String, int> atRules = {};
+
+  /// Only the reason for dropping a selector, never author-specific text.
+  final Map<String, int> ignoredSelectors = {};
+
+  void _selector(String reason) {
+    ignoredSelectors[reason] = (ignoredSelectors[reason] ?? 0) + 1;
+  }
 
   /// Properties the renderer reads without validating them through the
   /// property registry, so they are not unknown.
@@ -717,29 +751,55 @@ final class CssParseDiagnostics {
     'grid-template-columns',
   };
 
-  /// At-rules that take effect.
-  static const Set<String> _effective = {
-    'media',
-    'supports',
-    'layer',
-    'charset',
-  };
-
   static bool _exempt(String name) =>
       name.startsWith('-') || name.startsWith('mso-');
 
-  void _declaration(String property, {required bool accepted}) {
+  void _declaration(String property, String value, {required bool accepted}) {
     if (_exempt(property) || property == 'all') return;
-    if (!CssPropertyRegistry.isSupported(property)) {
-      if (_readUnregistered.contains(property)) return;
+    if (!CssPropertyRegistry.isSupported(property) &&
+        !_readUnregistered.contains(property)) {
       unknownProperties[property] = (unknownProperties[property] ?? 0) + 1;
-    } else if (!accepted) {
+    } else if (!accepted ||
+        ((property == 'grid-template' || property == 'grid-template-columns') &&
+            _hasAutoRepeat(value))) {
       rejectedValues[property] = (rejectedValues[property] ?? 0) + 1;
     }
   }
 
+  // Grid layout handles integer repetitions only. Inspect the first argument
+  // even when var() defers the track breadth, leaving the cascade unchanged.
+  static bool _hasAutoRepeat(String value) {
+    for (final component in CssValues.words(value)) {
+      if (component is! CssFunction ||
+          !cssEqualsIgnoreCase(component.name, 'repeat')) {
+        continue;
+      }
+      for (final argument in component.arguments) {
+        if (CssValues.isWhitespace(argument)) continue;
+        final keyword = CssValues.ident(argument);
+        if (keyword == 'auto-fill' || keyword == 'auto-fit') return true;
+        break;
+      }
+    }
+    return false;
+  }
+
   void _atRule(String name) {
-    if (_effective.contains(name) || _exempt(name)) return;
+    if (_exempt(name)) return;
     atRules[name] = (atRules[name] ?? 0) + 1;
+  }
+
+  void _fontFace(CssFontFaceRule face) {
+    final family = face.family;
+    final source = face.source;
+    if (family == null ||
+        source == null ||
+        CssValues.familyName(CssValues.words(family)) == null ||
+        !CssFontSources.parse(source).any(
+          (item) =>
+              CssFontSources.supportsFormat(item.format, compressed: true),
+        )) {
+      _atRule('font-face');
+    }
   }
 }

@@ -554,6 +554,7 @@ class HtmlStyle {
     this.overflowHidden,
     this.textOverflow,
     this.objectFit,
+    this.objectPosition,
     this.verticalAlign,
     this.listStyleType,
     this.listStylePosition,
@@ -752,6 +753,7 @@ class HtmlStyle {
   final bool? overflowHidden;
   final String? textOverflow;
   final BoxFit? objectFit;
+  final Alignment? objectPosition;
   final String? verticalAlign;
 
   /// The computed `list-style-type` (inherited): a counter style name in
@@ -1045,6 +1047,7 @@ class HtmlStyle {
       overflowHidden: other.overflowHidden ?? overflowHidden,
       textOverflow: other.textOverflow ?? textOverflow,
       objectFit: other.objectFit ?? objectFit,
+      objectPosition: other.objectPosition ?? objectPosition,
       verticalAlign: other.verticalAlign ?? verticalAlign,
       listStyleType: other.listStyleType ?? listStyleType,
       listStylePosition: other.listStylePosition ?? listStylePosition,

@@ -180,6 +180,7 @@ class CssDeclarationMapper {
     bool? overflowHidden;
     String? textOverflow;
     BoxFit? objectFit;
+    Alignment? objectPosition;
     String? verticalAlign;
     TextDirection? textDirection;
     CssWhiteSpace? whiteSpace;
@@ -477,6 +478,8 @@ class CssDeclarationMapper {
           overflowHidden = parent?.overflowHidden ?? false;
         case 'object-fit':
           objectFit = parent?.objectFit ?? BoxFit.fill;
+        case 'object-position':
+          objectPosition = parent?.objectPosition ?? Alignment.center;
         case 'float':
           if (parent?.float case final inherited?) {
             float = inherited;
@@ -802,6 +805,8 @@ class CssDeclarationMapper {
           };
         case 'object-fit':
           objectFit = CssValues.objectFit(value) ?? objectFit;
+        case 'object-position':
+          objectPosition = CssValues.objectPosition(value) ?? objectPosition;
         case 'margin-top' || 'margin-right' || 'margin-bottom' || 'margin-left':
           final length = box(value);
           if (length != null) {
@@ -1246,6 +1251,7 @@ class CssDeclarationMapper {
       overflowHidden: overflowHidden,
       textOverflow: textOverflow,
       objectFit: objectFit,
+      objectPosition: objectPosition,
       verticalAlign: verticalAlign,
       textDirection: textDirection,
       whiteSpace: whiteSpace,

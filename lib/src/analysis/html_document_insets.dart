@@ -94,7 +94,8 @@ HtmlDocumentInsetsEstimate estimateHtmlDocumentInsets(
 }
 
 /// Estimates insets of one document at several widths, reusing the CSS
-/// cascade while the width stays within the same `@media` interval.
+/// cascade within one `@media` interval unless container queries need
+/// the exact width.
 ///
 /// Internal to the package (not exported): [HtmlEmailView] keeps one per
 /// rendered document, config and host brightness, so the fallback padding
@@ -127,13 +128,19 @@ class HtmlInsetsEstimator {
   /// The host's media features, or null.
   final CssMediaEnvironment? media;
 
-  late final _breakpoints = HtmlMediaBreakpoints.of(document.stylesheet);
+  late final _userStyles = CssUserStyles.of(config);
+  late final _breakpoints = HtmlMediaBreakpoints.of(
+    document.stylesheet,
+    userSheet: _userStyles.sheet,
+  );
+  late final _hasContainerQueries =
+      document.stylesheet.hasContainerQueries ||
+      _userStyles.sheet.hasContainerQueries;
   StyleResolver? _resolver;
   HtmlMediaSignature? _resolverMedia;
   double? _lastWidth;
   HtmlDocumentInsetsEstimate? _lastEstimate;
-  HtmlMediaSignature? _withholdsMedia;
-  bool _withholds = false;
+  bool? _withholds;
 
   /// The estimate the view's fallback gutters use at [width]: [estimate],
   /// or one without content (no gutters) when
@@ -158,8 +165,8 @@ class HtmlInsetsEstimator {
     if (config.handlers.every((handler) => handler.allowsFallbackPadding)) {
       return false;
     }
-    final (resolver, media) = _resolverAt(width);
-    if (media == _withholdsMedia) return _withholds;
+    final resolver = _resolverAt(width);
+    if (_withholds case final cached?) return cached;
     var withholds = false;
     try {
       final registry = ElementRegistry.forHandlers(config.handlers);
@@ -183,12 +190,11 @@ class HtmlInsetsEstimator {
     } on CssMatchLimitException {
       withholds = false;
     }
-    _withholdsMedia = media;
     return _withholds = withholds;
   }
 
-  /// The resolver of the `@media` interval of [width], and its signature.
-  (StyleResolver, HtmlMediaSignature) _resolverAt(double width) {
+  /// The resolver for the media and container rules active at [width].
+  StyleResolver _resolverAt(double width) {
     final environment =
         (this.media ??
                 CssMediaEnvironment.resolve(
@@ -198,9 +204,10 @@ class HtmlInsetsEstimator {
             .copyWith(width: width);
     final media = _breakpoints.signature(environment);
     var resolver = _resolver;
-    if (resolver == null || media != _resolverMedia) {
-      // Within one media interval the cascade is identical; only the
-      // numeric layout below depends on the exact width.
+    // A container can cross a breakpoint even when all media rules agree.
+    if (resolver == null ||
+        media != _resolverMedia ||
+        (_hasContainerQueries && resolver.availableWidth != width)) {
       resolver = _resolver = StyleResolver(
         stylesheet: document.stylesheet,
         rootStyle: HtmlStyle(
@@ -219,17 +226,19 @@ class HtmlInsetsEstimator {
         ).brightness,
         matchContext: CssMatchContext(maxVisits: config.maxCssMatchVisits),
         media: environment,
-        userStyles: CssUserStyles.of(config),
+        userStyles: _userStyles,
       );
       _resolverMedia = media;
+      // A different cascade can show or hide a handler that opts out.
+      _withholds = null;
     }
-    return (resolver, media);
+    return resolver;
   }
 
   /// Estimates the insets at [width] (finite and positive).
   HtmlDocumentInsetsEstimate estimate(double width) {
     if (width == _lastWidth) return _lastEstimate!;
-    final (resolver, _) = _resolverAt(width);
+    final resolver = _resolverAt(width);
     HtmlDocumentInsetsEstimate result;
     try {
       final parent = resolver.documentParentStyle(document.root);
@@ -402,24 +411,23 @@ class _Estimator {
       final tableAlign = node.localName == 'table'
           ? node.attributes['align']
           : null;
-      final centered =
-          leftAuto && rightAuto ||
-          !leftAuto && !rightAuto && declared == null && maxWidth != null ||
-          !leftAuto &&
-              !rightAuto &&
-              declared != null &&
-              (style.textAlign == TextAlign.center || tableAlign == 'center');
-      final rightAligned =
-          leftAuto && !rightAuto ||
-          !leftAuto &&
-              !rightAuto &&
-              declared != null &&
-              (style.textAlign == TextAlign.right || tableAlign == 'right');
-      final before = centered
-          ? free / 2
-          : rightAligned
-          ? free
-          : 0.0;
+      final capped = declared == null && maxWidth != null;
+      final align = capped ? style.blockAlign : style.textAlign;
+      final before = switch ((leftAuto, rightAuto)) {
+        (true, true) => free / 2,
+        (true, false) => free,
+        (false, true) => 0.0,
+        _ when declared == null && !capped => 0.0,
+        _ when align == TextAlign.center || tableAlign == 'center' => free / 2,
+        _ when align == TextAlign.right || tableAlign == 'right' => free,
+        _
+            when capped &&
+                align == null &&
+                tableAlign == null &&
+                inherited.textDirection == TextDirection.rtl =>
+          free,
+        _ => 0.0,
+      };
       ml = _add(ml, before);
       mr = _add(mr, free - before);
     }

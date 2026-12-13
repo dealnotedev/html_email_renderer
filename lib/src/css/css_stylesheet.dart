@@ -1,10 +1,11 @@
 import 'dart:collection';
-import 'dart:ui' show Brightness;
+import 'dart:ui' show Brightness, TextDirection;
 
 import 'package:html/dom.dart' as dom;
 
 import '../config/html_media_features.dart';
 
+import 'css_logical_properties.dart';
 import 'css_media_query.dart';
 import 'css_selector.dart';
 
@@ -37,6 +38,48 @@ class CssDecls {
   static const CssDecls empty = CssDecls({}, {});
 
   bool get isEmpty => values.isEmpty;
+
+  /// Whether an edge of this block depends on the element's direction.
+  bool get hasInlineEdges => CssLogicalProperties.hasInlineEdges(values);
+
+  /// Physical and logical declarations for the same edge compete in
+  /// cascade order. Keep the shared stylesheet independent of direction.
+  CssDecls forDirection(TextDirection direction) {
+    if (!hasInlineEdges) return this;
+    final mapped = <String, String>{};
+    final flagged = <String>{};
+    final pending = <String, String>{};
+    values.forEach((name, value) {
+      final key = CssLogicalProperties.inlineEdge(name, direction);
+      if (important.contains(name)) {
+        flagged.add(key);
+      } else if (flagged.contains(key)) {
+        return;
+      }
+      mapped.remove(key);
+      mapped[key] = value;
+      if (pendingShorthands[name] case final shorthand?) {
+        pending[key] = shorthand;
+      } else {
+        pending.remove(key);
+      }
+    });
+    return CssDecls(mapped, flagged, pending);
+  }
+}
+
+/// Only a rollback across logical and physical edges needs two layer
+/// histories. A prepared stylesheet can be reused in either direction.
+final class _LayeredEdges extends CssDecls {
+  _LayeredEdges(CssDecls source, this.ltr, this.rtl)
+    : super(source.values, source.important, source.pendingShorthands);
+
+  final CssDecls ltr;
+  final CssDecls rtl;
+
+  @override
+  CssDecls forDirection(TextDirection direction) =>
+      direction == TextDirection.rtl ? rtl : ltr;
 }
 
 /// An `@font-face` rule, collected for a font loader: its descriptors
@@ -342,11 +385,35 @@ class CssStylesheet {
       );
     }
     if (matched.isEmpty) return CssDecls.empty;
-    return _cascade(matched);
+    matched.sort(_compareNormal);
+    final declarations = _cascade(matched);
+    // By the time the direction is known, a revert-layer may already
+    // have discarded a declaration under the same physical edge. Replay
+    // the matched rules with aliases merged before recording each layer.
+    if (hasLayers &&
+        declarations.hasInlineEdges &&
+        matched.any(
+          (rule) => rule.declarations.values.entries.any(
+            (entry) =>
+                _isRevertLayer(entry.value) &&
+                (entry.key.startsWith('padding-') ||
+                    entry.key.startsWith('margin-') ||
+                    entry.key.startsWith('border-')),
+          ),
+        )) {
+      return _LayeredEdges(
+        declarations,
+        _cascade(matched, TextDirection.ltr),
+        _cascade(matched, TextDirection.rtl),
+      );
+    }
+    return declarations;
   }
 
-  CssDecls _cascade(List<CssRule> matched) {
-    matched.sort(_compareNormal);
+  CssDecls _cascade(List<CssRule> matched, [TextDirection? direction]) {
+    CssDecls declarationsOf(CssRule rule) => direction == null
+        ? rule.declarations
+        : rule.declarations.forDirection(direction);
     final normal = <String, String>{};
     final important = <String, String>{};
     final normalPending = <String, String>{};
@@ -359,7 +426,7 @@ class CssStylesheet {
     // value at the end of every layer that set it, lowest layer first.
     Map<String, List<(int, String?, String?)>>? normalByLayer;
     for (final rule in matched) {
-      final declarations = rule.declarations;
+      final declarations = declarationsOf(rule);
       final flagged = declarations.important;
       if (flagged.isNotEmpty) anyImportant = true;
       declarations.values.forEach((property, value) {
@@ -419,7 +486,7 @@ class CssStylesheet {
           ? (List.of(matched)..sort(_compareImportant))
           : matched;
       for (final rule in order) {
-        final declarations = rule.declarations;
+        final declarations = declarationsOf(rule);
         final flagged = declarations.important;
         if (flagged.isEmpty) continue;
         declarations.values.forEach((property, value) {

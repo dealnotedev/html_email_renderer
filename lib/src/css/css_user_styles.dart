@@ -157,13 +157,15 @@ class CssUserStyles {
       if (_endsDeclaration(value)) return;
       final parsed = CssParser.parseInlineDeclarations('$name: $value');
       parsed.values.forEach((key, parsedValue) {
-        values.remove(key);
-        values[key] = parsedValue;
+        // Different map entries can name the same longhand through a
+        // shorthand or logical size. Keep its winning priority and value.
         if (parsed.important.contains(key)) {
           important.add(key);
-        } else {
-          important.remove(key);
+        } else if (important.contains(key)) {
+          return;
         }
+        values.remove(key);
+        values[key] = parsedValue;
         if (parsed.pendingShorthands[key] case final shorthand?) {
           pending[key] = shorthand;
         } else {

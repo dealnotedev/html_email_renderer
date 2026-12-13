@@ -10,6 +10,7 @@ import 'css_background_values.dart';
 import 'css_declaration_expander.dart';
 import 'css_declaration_mapper.dart';
 import 'css_length.dart';
+import 'css_logical_properties.dart';
 import 'css_parser.dart';
 import 'css_property_registry.dart';
 import 'css_selector.dart';
@@ -259,6 +260,7 @@ class StyleResolver {
           stylesheet,
           mediaEnvironment,
           brightness,
+          maxVisits: _matches.maxVisits,
           emulated: _matches.emulatedRootAttributes.isNotEmpty,
         );
 
@@ -291,27 +293,53 @@ class StyleResolver {
         ? _ContainerGeometry(
             availableWidth.isFinite ? availableWidth : null,
             null,
+            direction: rootStyle.textDirection ?? TextDirection.ltr,
           )
         : _geometryOf(parent);
-    final declarations = computedDeclarationsFor(element);
+    final direction = _ownDirection(
+      element,
+      element.localName ?? '',
+      containing.direction,
+    );
+    final (declarations, _) = _layoutDeclarations(element, direction);
     final type = CssValues.keyword(declarations['container-type'] ?? '');
     final isContainer = type == 'inline-size' || type == 'size';
     final display = CssValues.keyword(declarations['display'] ?? '');
     if (display == 'contents' || display == 'inline') {
-      return _containerGeometry[element] = containing;
+      // The element adds no new containing block but can change the
+      // logical edges its descendants use.
+      return _containerGeometry[element] = direction == containing.direction
+          ? containing
+          : _ContainerGeometry(
+              containing.width,
+              containing.nearest,
+              direction: direction,
+              childrenFillWidth: containing.childrenFillWidth,
+            );
     }
     final viewport = mediaEnvironment;
+    double? resolve(CssLength? value) => value?.resolve(
+      fontSize: rootFontSize,
+      rootFontSize: rootFontSize,
+      percentBase: containing.width,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
+    );
+
     double? length(String key) {
       final value = declarations[key];
-      return value == null
-          ? null
-          : CssLength.tryParse(value)?.resolve(
-              fontSize: rootFontSize,
-              rootFontSize: rootFontSize,
-              percentBase: containing.width,
-              viewportWidth: viewport.width,
-              viewportHeight: viewport.height,
-            );
+      return value == null ? null : resolve(CssLength.tryParse(value));
+    }
+
+    double borderWidth(String side) {
+      final style = declarations['border-$side-style'];
+      if (style == null || CssValues.borderStyle(style)?.isNone != false) {
+        return 0;
+      }
+      // As in CssDeclarationMapper, a visible edge defaults to medium.
+      final value = declarations['border-$side-width'];
+      if (value == null) return 3;
+      return math.max(0.0, resolve(CssValues.borderWidthOf(value)) ?? 3.0);
     }
 
     final normalBlock = switch (display) {
@@ -326,9 +354,7 @@ class StyleResolver {
     final margin = (length('margin-left') ?? 0) + (length('margin-right') ?? 0);
     final padding =
         (length('padding-left') ?? 0) + (length('padding-right') ?? 0);
-    final border =
-        (length('border-left-width') ?? 0) +
-        (length('border-right-width') ?? 0);
+    final border = borderWidth('left') + borderWidth('right');
     final edges = padding + border;
     final borderBox =
         CssValues.keyword(declarations['box-sizing'] ?? '') == 'border-box';
@@ -354,6 +380,7 @@ class StyleResolver {
     return _containerGeometry[element] = _ContainerGeometry(
       width,
       selected,
+      direction: direction,
       childrenFillWidth: !const {
         'flex',
         'inline-flex',
@@ -534,6 +561,13 @@ class StyleResolver {
       for (final source in [sheet, inline, custom]) {
         for (final entry in source.values.entries) {
           if (source.important.contains(entry.key) != important) continue;
+          // Custom declarations belong to the same layer as the inline
+          // style. A winning custom rollback must skip that entire layer.
+          if (identical(source, inline) &&
+              custom.values.containsKey(entry.key) &&
+              (!important || custom.important.contains(entry.key))) {
+            continue;
+          }
           // The style attribute is the last layer: `revert-layer` in it
           // rolls back to the stylesheet's value (or, with none, acts as
           // `revert`: to the user's).
@@ -594,6 +628,31 @@ class StyleResolver {
 
   final _computedCache = <dom.Element, Map<String, String>>{};
 
+  /// Select the winning edge before resolving CSS-wide keywords, including
+  /// rollbacks between the author's and the user's style sheets.
+  (Map<String, String>, Set<String>?) _layoutDeclarations(
+    dom.Element element,
+    TextDirection direction,
+  ) {
+    if (!_cascade(element).hasInlineEdges) {
+      return (computedDeclarationsFor(element), _userOnly[element]);
+    }
+    final cascade = _cascadeOrigins(
+      sheetDeclarationsFor(element).forDirection(direction),
+      _inlineFor(element).forDirection(direction),
+      _customFor(element).forDirection(direction),
+      _userFor(element).forDirection(direction),
+    );
+    return (
+      _substitute(
+        cascade.declarations,
+        _variablesFor(element),
+        direction: direction,
+      ),
+      cascade.userOnly.isEmpty ? null : cascade.userOnly,
+    );
+  }
+
   /// The author-stylesheet declarations of [element] after `var()`
   /// substitution, without its inline style, cascaded with the user style
   /// sheet's. Used for the synthetic `<a>` of an auto-detected link, which
@@ -620,8 +679,9 @@ class StyleResolver {
 
   Map<String, String> _substitute(
     CssDecls declarations,
-    CssVariables variables,
-  ) {
+    CssVariables variables, {
+    TextDirection? direction,
+  }) {
     final values = <String, String>{};
     for (final MapEntry(key: property, value: raw)
         in declarations.values.entries) {
@@ -639,22 +699,38 @@ class StyleResolver {
         values[property] = value;
         continue;
       }
+      // A deferred shorthand expands under its logical names. Keep that name
+      // in the cache key as well, even when mapping to a physical edge.
+      var declared = property;
+      if (shorthand != null &&
+          (shorthand.contains('-block') ||
+              direction != null && shorthand.contains('-inline'))) {
+        for (final name in CssPropertyRegistry.lookup(shorthand)!.longhands) {
+          final key = direction == null
+              ? name
+              : CssLogicalProperties.inlineEdge(name, direction);
+          if (CssLogicalProperties.physical(key) == property) {
+            declared = name;
+            break;
+          }
+        }
+      }
       // Elements sharing a custom-property scope receive the same substituted
       // value, so a universal `var()` rule is expanded and validated once per
       // document instead of once per element.
       final computed = _substitutedValues.putIfAbsent(
-        (property, shorthand, value),
+        (declared, shorthand, value),
         () {
           final longhand = shorthand == null
               ? value
               : _expandedShorthands.putIfAbsent(
                   (shorthand, value),
                   () => CssDeclarationExpander.expand(shorthand, value),
-                )?[property];
+                )?[declared];
           if (longhand == null) return null;
           // Properties the renderer does not model pass through unchecked.
-          return CssPropertyRegistry.lookup(property) == null ||
-                  CssPropertyRegistry.isValidValue(property, longhand)
+          return CssPropertyRegistry.lookup(declared) == null ||
+                  CssPropertyRegistry.isValidValue(declared, longhand)
               ? longhand
               : null;
         },
@@ -1117,15 +1193,16 @@ class StyleResolver {
 
     final sheet = sheetDeclarationsFor(element);
     final inline = _inlineFor(element);
+    final direction = _ownDirection(element, tag, inherited.textDirection);
     final ua = UserAgentStyles.of(
       element,
       tag,
       parentFontSize: parentFontSize,
       inherited: inherited,
-      direction: _ownDirection(element, tag, inherited),
+      direction: direction,
     );
     final parentCellAlignment = _parentCellAlignment(element, tag);
-    var declarations = computedDeclarationsFor(element);
+    var (declarations, userOnly) = _layoutDeclarations(element, direction);
     final hints = _presentationalStyle(
       element,
       tag,
@@ -1135,7 +1212,6 @@ class StyleResolver {
           !inline.values.containsKey('text-align') &&
           !_customFor(element).values.containsKey('text-align'),
     );
-    final userOnly = _userOnly[element];
     if (userOnly != null) {
       // Presentational hints sit above the user's normal declarations.
       declarations = _withoutHinted(
@@ -1719,23 +1795,21 @@ class StyleResolver {
 
   final _roots = <dom.Element, dom.Element>{};
 
-  /// [element]'s direction for the logical edges of its user-agent style:
-  /// its author `direction`, else its `dir` attribute, else the inherited
-  /// direction.
+  /// The direction used by both authored and user-agent logical edges.
+  /// Explicit inheritance overrides a local HTML direction hint.
   TextDirection _ownDirection(
     dom.Element element,
     String tag,
-    HtmlStyle inherited,
+    TextDirection? inherited,
   ) {
-    switch (computedDeclarationsFor(element)['direction']?.toLowerCase()) {
-      case 'rtl':
-        return TextDirection.rtl;
-      case 'ltr':
-        return TextDirection.ltr;
-    }
-    return BidiDirection.of(element, tag) ??
-        inherited.textDirection ??
-        TextDirection.ltr;
+    final value = computedDeclarationsFor(element)['direction'];
+    final parent = inherited ?? TextDirection.ltr;
+    return switch (value == null ? null : CssValues.keyword(value)) {
+      'rtl' => TextDirection.rtl,
+      'ltr' || 'initial' => TextDirection.ltr,
+      'inherit' || 'unset' => parent,
+      _ => BidiDirection.of(element, tag) ?? parent,
+    };
   }
 
   /// The scheme the system colours of [element] use: dark only when the
@@ -2340,7 +2414,7 @@ final class _CascadeSnapshot {
   final HashMap<dom.Element, CssDecls> declarations;
 
   /// The budget error of the build that ran out of selector matches, if one
-  /// did: later resolvers match no further elements.
+  /// did. Rebuilds with the same budget match no further elements.
   CssMatchLimitException? matchLimit;
 
   static final _stores =
@@ -2357,6 +2431,7 @@ final class _CascadeSnapshot {
     CssStylesheet stylesheet,
     CssMediaEnvironment environment,
     Brightness brightness, {
+    required int maxVisits,
     bool emulated = false,
   }) {
     if (stylesheet.isEmpty ||
@@ -2368,11 +2443,19 @@ final class _CascadeSnapshot {
       stylesheet,
     ).signature(environment);
     final store = _stores[stylesheet] ??= [];
-    for (final (known, scheme, snapshot) in store) {
+    for (var i = 0; i < store.length; i++) {
+      final (known, scheme, snapshot) = store[i];
       if (scheme == brightness &&
           known == signature &&
           snapshot.emulated == emulated) {
-        return snapshot;
+        // A complete cascade is independent of the budget. Retry a partial
+        // one from scratch when the limit changes, as on a fresh document.
+        final exhausted = snapshot.matchLimit;
+        if (exhausted == null || exhausted.allowed == maxVisits) {
+          return snapshot;
+        }
+        store.removeAt(i);
+        break;
       }
     }
     final snapshot = _CascadeSnapshot(emulated: emulated);
@@ -2411,11 +2494,13 @@ class _ContainerGeometry {
   const _ContainerGeometry(
     this.width,
     this.nearest, {
+    required this.direction,
     this.childrenFillWidth = true,
   });
 
   final double? width;
   final _MatchedContainer? nearest;
+  final TextDirection direction;
   final bool childrenFillWidth;
 }
 

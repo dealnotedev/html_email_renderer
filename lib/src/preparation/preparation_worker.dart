@@ -51,7 +51,7 @@ final class PreparationRequest {
     this.linkDetector,
     this.mediaFeatures,
     this.documentDirection,
-    this.hasFontLoader = false,
+    this.analysisEnvironment,
     this.baseUri,
   });
 
@@ -113,8 +113,8 @@ final class PreparationRequest {
   /// See [baseFontSize].
   final TextDirection? documentDirection;
 
-  /// Whether the host opts into fonts, for analysis warnings only.
-  final bool hasFontLoader;
+  /// Analysis-only capabilities of the calling isolate.
+  final HtmlAnalysisEnvironment? analysisEnvironment;
 
   /// See [baseFontSize].
   final Uri? baseUri;
@@ -136,7 +136,6 @@ final class PreparationRequest {
     linkDetector: linkDetector,
     mediaFeatures: mediaFeatures,
     documentDirection: documentDirection,
-    fontLoader: hasFontLoader ? (_) async => null : null,
     baseUri: baseUri,
   );
 }
@@ -237,14 +236,16 @@ void _computeLazyFacts(ParsedEmail email, CssMediaEnvironment? media) {
 
 int _elementCount(ParsedEmail email) => cascadeElementsOf(email).length;
 
-HtmlEmailAnalysis? _analysisOf(ParsedEmail email, PreparationRequest r) =>
-    r.analyze
-    ? analyzeParsedEmail(
-        email,
-        config: r._parseConfig,
-        options: r.analysisOptions,
-      )
-    : null;
+HtmlEmailAnalysis? _analysisOf(ParsedEmail email, PreparationRequest r) {
+  if (!r.analyze) return null;
+  final config = r._parseConfig;
+  return analyzePreparedEmail(
+    email,
+    config,
+    r.analysisOptions,
+    r.analysisEnvironment ?? HtmlAnalysisEnvironment.of(config),
+  );
+}
 
 CascadePrewarm? _prewarmOf(ParsedEmail email, PreparationRequest r) {
   final media = r.media;

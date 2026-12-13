@@ -145,6 +145,19 @@ void main() {
   });
 
   group('Outlook for Windows', () {
+    test('only a top divider identifies a header with logical borders', () {
+      String message(String extra) =>
+          '<div dir="rtl" style="border-block-start:1px solid;$extra">'
+          '<p><b>From:</b> Ann</p></div><p>History</p>';
+      expect(analyzeHtmlEmail(message('')).quotedSections, hasLength(1));
+      expect(
+        analyzeHtmlEmail(
+          message('border-inline-start:2px solid'),
+        ).quotedSections,
+        isEmpty,
+      );
+    });
+
     test('a header block with only a top border', () {
       final scan = _Scan(
         '$_reply<div><div style="border:none;border-top:solid #E1E1E1 1.0pt;'

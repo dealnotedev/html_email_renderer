@@ -167,7 +167,13 @@ final class CssSelector {
   }
 
   /// Parses the selector list in tokens `[start, end)` (see [tryParseList]).
-  static List<CssSelector>? parseList(CssTokenList tokens, int start, int end) {
+  /// [onIgnored] receives fixed reason names only, never selector text.
+  static List<CssSelector>? parseList(
+    CssTokenList tokens,
+    int start,
+    int end, {
+    void Function(String reason)? onIgnored,
+  }) {
     final parser = _SelectorParser(tokens);
     final result = <CssSelector>[];
     var partStart = start;
@@ -177,10 +183,16 @@ final class CssSelector {
         j = tokens.skip(j);
       }
       parser._overLimit = false;
+      parser._ignoredPseudo = null;
       final selector = parser.complex(partStart, j < end ? j : end);
       if (selector != null) {
         result.add(selector);
-      } else if (!parser._overLimit) {
+        final pseudo = parser._ignoredPseudo;
+        if (selector.neverMatches && pseudo != null) onIgnored?.call(pseudo);
+      } else if (parser._overLimit) {
+        onIgnored?.call('limit');
+      } else {
+        onIgnored?.call('invalid-list');
         return null;
       }
       if (j >= end) break;
@@ -1185,6 +1197,10 @@ final class _SelectorParser {
   /// Set when the selector being parsed exceeds a size limit.
   bool _overLimit = false;
 
+  // Only a known, top-level pseudo can explain a dropped selector. A nested
+  // one such as :hover in :not(:hover) can still leave a usable rule.
+  String? _ignoredPseudo;
+
   bool _isDelim(int i, String value) {
     final token = t[i];
     return token is CssDelimToken && token.value == value;
@@ -1382,6 +1398,7 @@ final class _SelectorParser {
       final name = cssAsciiLowerCase(token.value);
       if (_legacyPseudoElements.contains(name)) {
         if (afterPseudoElement || _depth > 0) return null;
+        _ignoredPseudo = '::$name';
         compound.addPseudoElement();
         return j + 1;
       }
@@ -1390,18 +1407,19 @@ final class _SelectorParser {
       }
       final simple = _pseudoClass(name);
       if (simple == null) return null;
+      if (simple is _Never && _depth == 0 && !name.startsWith('-')) {
+        _ignoredPseudo ??= ':$name';
+      }
       compound.add(simple);
       return j + 1;
     }
     if (token is CssFunctionToken) {
       final close = t.closeOf(j);
       if (afterPseudoElement || close >= end) return null;
-      final simple = _functionalPseudoClass(
-        cssAsciiLowerCase(token.name),
-        j + 1,
-        close,
-      );
+      final name = cssAsciiLowerCase(token.name);
+      final simple = _functionalPseudoClass(name, j + 1, close);
       if (simple == null) return null;
+      if (simple is _Never && _depth == 0) _ignoredPseudo ??= ':$name';
       compound.add(simple);
       return close + 1;
     }
@@ -1416,15 +1434,17 @@ final class _SelectorParser {
       if (!_pseudoElements.contains(name) && !name.startsWith('-webkit-')) {
         return null;
       }
+      if (!name.startsWith('-')) _ignoredPseudo = '::$name';
       compound.addPseudoElement();
       return j + 1;
     }
     if (token is CssFunctionToken) {
       final close = t.closeOf(j);
-      if (close >= end ||
-          !_functionalPseudoElements.contains(cssAsciiLowerCase(token.name))) {
+      final name = cssAsciiLowerCase(token.name);
+      if (close >= end || !_functionalPseudoElements.contains(name)) {
         return null;
       }
+      _ignoredPseudo = '::$name';
       compound.addPseudoElement();
       return close + 1;
     }
@@ -1814,11 +1834,10 @@ class CssMatchContext {
   /// Creates a context allowing [maxVisits] selector-match steps and
   /// [maxSubstitutedCharacters] characters of `var()` substitution.
   CssMatchContext({
-    int maxVisits = 2000000,
+    this.maxVisits = 2000000,
     int maxSubstitutedCharacters = CssSubstitutionBudget.defaultMaxCharacters,
     this.emulatedRootAttributes = const {},
   }) : _remaining = maxVisits,
-       _maxVisits = maxVisits,
        substitutionBudget = CssSubstitutionBudget(
          maxCharacters: maxSubstitutedCharacters,
        );
@@ -1833,8 +1852,9 @@ class CssMatchContext {
   /// substitution across a whole render pass is bounded.
   final CssSubstitutionBudget substitutionBudget;
 
+  /// The configured selector budget before any match steps were charged.
+  final int maxVisits;
   int _remaining;
-  final int _maxVisits;
 
   final _elements = HashMap<dom.Element, CssElementData>.identity();
   final _siblingsOf = HashMap<dom.Node, _Siblings>.identity();
@@ -1845,16 +1865,13 @@ class CssMatchContext {
   dom.Element? _hasAnchor;
 
   /// The number of match steps charged so far.
-  int get visits => _maxVisits - (_remaining < 0 ? 0 : _remaining);
+  int get visits => maxVisits - (_remaining < 0 ? 0 : _remaining);
 
   /// Charges one match step; throws [CssMatchLimitException] once the
   /// budget is spent.
   void visit() {
     if (--_remaining < 0) {
-      throw CssMatchLimitException(
-        observed: _maxVisits + 1,
-        allowed: _maxVisits,
-      );
+      throw CssMatchLimitException(observed: maxVisits + 1, allowed: maxVisits);
     }
   }
 

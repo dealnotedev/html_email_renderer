@@ -445,7 +445,7 @@ PreparationRequest _requestOf(
     linkDetector: analyze ? config.linkDetector : null,
     mediaFeatures: analyze ? config.mediaFeatures : null,
     documentDirection: analyze ? config.documentDirection : null,
-    hasFontLoader: analyze && config.fontLoader != null,
+    analysisEnvironment: analyze ? HtmlAnalysisEnvironment.of(config) : null,
     baseUri: analyze ? config.baseUri : null,
   );
 }

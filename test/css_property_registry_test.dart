@@ -1,3 +1,4 @@
+import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:html_email_renderer/src/css/css_declaration_expander.dart';
 import 'package:html_email_renderer/src/css/css_property_registry.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,7 +44,11 @@ void main() {
         'text-decoration': 'underline red',
         'list-style': 'square inside',
         'margin': '1px 2px',
+        'margin-inline': 'auto -2px',
+        'margin-block': '12px auto',
         'padding': '1px',
+        'padding-inline': '5%',
+        'padding-block': '2px 1em',
         'border': '1px solid red',
         'border-top': '1px solid red',
         'border-right': '1px solid red',
@@ -52,6 +57,18 @@ void main() {
         'border-width': '1px',
         'border-style': 'solid',
         'border-color': 'red',
+        'border-inline': '2px solid red',
+        'border-inline-start': '2px solid red',
+        'border-inline-end': 'none',
+        'border-inline-width': '1px 2px',
+        'border-inline-style': 'solid',
+        'border-inline-color': 'currentcolor #123456',
+        'border-block': 'medium dashed',
+        'border-block-start': 'solid currentcolor',
+        'border-block-end': '3px dotted blue',
+        'border-block-width': 'thin',
+        'border-block-style': 'solid dotted',
+        'border-block-color': 'green',
         'border-radius': '1px 2px / 3px',
         'overflow': 'hidden auto',
         'flex': '1 1 0%',
@@ -83,6 +100,70 @@ void main() {
           reason: info.name,
         );
       }
+    });
+
+    test('inline spacing uses the physical margin and padding grammars', () {
+      const html =
+          '<style>.message{margin-inline:auto -2px;padding-inline:5%;'
+          'padding-inline-start:inherit;margin-inline-end:revert-layer}</style>'
+          '<p class="message" style="--space: 5px 6px;padding-inline:var(--space);'
+          'margin-inline-start:-4%;padding-inline-end:calc(10% + 4px)">Text</p>';
+      expect(analyzeHtmlEmail(html).unsupportedFeatures, isEmpty);
+    });
+
+    test('recognizes logical sizes, block spacing and border pairs', () {
+      const html =
+          '<style>.card{inline-size:100%;min-inline-size:auto;'
+          'max-inline-size:42rem;block-size:fit-content;min-block-size:2em;'
+          'max-block-size:none;margin-block:auto -2px;padding-block:2% 6px;'
+          'border-inline:1px solid currentcolor;border-block:thin dashed;'
+          'border-inline-width:2px 3px;border-block-style:solid dotted;'
+          'border-block-color:#abc rgb(20 30 40)}</style>'
+          '<div class="card" style="padding-block-start:inherit;'
+          'margin-block-end:revert-layer;border-inline-end:var(--edge);'
+          'border-block-start-color:transparent">Mail</div>';
+      expect(analyzeHtmlEmail(html).unsupportedFeatures, isEmpty);
+    });
+
+    test('reports invalid sizes and border pairs as CSS value errors', () {
+      const html =
+          '<style>.card{inline-size:100%;inline-size:-1px;'
+          'max-block-size:auto;padding-block:1px auto;'
+          'border-inline:solid dotted;border-block-start:1px 2px;'
+          'border-inline-width:thin 10%;border-block-style:dashed red;'
+          'border-block-color:red green blue}</style>';
+      const value = HtmlUnsupportedFeatureKind.cssValue;
+      expect(
+        analyzeHtmlEmail(html).unsupportedFeatures,
+        unorderedEquals(const [
+          HtmlUnsupportedFeature(value, 'inline-size', 1),
+          HtmlUnsupportedFeature(value, 'max-block-size', 1),
+          HtmlUnsupportedFeature(value, 'padding-block', 1),
+          HtmlUnsupportedFeature(value, 'border-inline', 1),
+          HtmlUnsupportedFeature(value, 'border-block-start', 1),
+          HtmlUnsupportedFeature(value, 'border-inline-width', 1),
+          HtmlUnsupportedFeature(value, 'border-block-style', 1),
+          HtmlUnsupportedFeature(value, 'border-block-color', 1),
+        ]),
+      );
+    });
+
+    test('rejects invalid inline spacing as values of known properties', () {
+      const html =
+          '<style>.message{margin-inline:1px 2px 3px;'
+          'margin-inline:inherit auto;padding-inline:5% -2px;'
+          'padding-inline:auto;padding-inline-start:-1px;'
+          'padding-inline-end:1px 2px}</style>';
+      const value = HtmlUnsupportedFeatureKind.cssValue;
+      expect(
+        analyzeHtmlEmail(html).unsupportedFeatures,
+        unorderedEquals(const [
+          HtmlUnsupportedFeature(value, 'margin-inline', 2),
+          HtmlUnsupportedFeature(value, 'padding-inline', 2),
+          HtmlUnsupportedFeature(value, 'padding-inline-start', 1),
+          HtmlUnsupportedFeature(value, 'padding-inline-end', 1),
+        ]),
+      );
     });
 
     test('text-decoration sets its style and thickness longhands', () {

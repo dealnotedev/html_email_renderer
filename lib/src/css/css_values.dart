@@ -874,6 +874,19 @@ abstract final class CssValues {
     _ => null,
   };
 
+  /// Keywords, percentages and zero in `object-position`. Keep the image
+  /// inside its box. Other offsets would need a separate clipped painter.
+  static Alignment? objectPosition(String value) {
+    final parts = words(value);
+    // The three-value form is specific to background-position.
+    if (parts.length == 3) return null;
+    final alignment = _position(parts)?.alignment;
+    if (alignment == null || alignment.x.abs() > 1 || alignment.y.abs() > 1) {
+      return null;
+    }
+    return alignment;
+  }
+
   /// `box-sizing`.
   static CssBoxSizing? boxSizing(String value) => switch (keyword(value)) {
     'content-box' => CssBoxSizing.contentBox,
@@ -962,8 +975,23 @@ abstract final class CssValues {
     required double rootFontSize,
     double? viewportWidth,
     double? viewportHeight,
+  }) => _position(
+    words(value),
+    fontSize: fontSize,
+    rootFontSize: rootFontSize,
+    viewportWidth: viewportWidth,
+    viewportHeight: viewportHeight,
+  );
+
+  // Without a length context only positions expressible by Alignment
+  // are available.
+  static ({Alignment alignment, Offset offset})? _position(
+    List<CssComponentValue> all, {
+    double? fontSize,
+    double? rootFontSize,
+    double? viewportWidth,
+    double? viewportHeight,
   }) {
-    final all = words(value);
     if (all.isEmpty || all.length > 4) return null;
     final tokens = <Object>[
       for (final word in all)
@@ -1014,6 +1042,11 @@ abstract final class CssValues {
       final sign = anchor == 1 ? -1.0 : 1.0;
       if (length.unit == CssLengthUnit.percent) {
         return (anchor: anchor + sign * length.value / 50, shift: 0);
+      }
+      if (fontSize == null || rootFontSize == null) {
+        return !length.isCalc && length.value == 0
+            ? (anchor: anchor, shift: 0)
+            : null;
       }
       // `calc(50% + 10px)`: the percentage of the free space and a fixed
       // shift, which is all a position is.

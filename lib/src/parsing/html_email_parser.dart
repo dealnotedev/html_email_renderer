@@ -286,6 +286,9 @@ class HtmlEmailParser {
             (HtmlUnsupportedFeatureKind.cssValue, key): value,
           for (final MapEntry(:key, :value) in diagnostics.atRules.entries)
             (HtmlUnsupportedFeatureKind.atRule, key): value,
+          for (final MapEntry(:key, :value)
+              in diagnostics.ignoredSelectors.entries)
+            (HtmlUnsupportedFeatureKind.cssSelector, key): value,
         },
       ),
     );

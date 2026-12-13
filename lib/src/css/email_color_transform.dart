@@ -111,8 +111,47 @@ class EmailColorTransform {
     CssBackgroundLayers? layers, {
     Color sourceBackdrop = sourceCanvas,
     Color? backdrop,
-  }) => layers?.mapColors(
-    (color) =>
-        surface(color, sourceBackdrop: sourceBackdrop, backdrop: backdrop),
-  );
+  }) {
+    if (layers == null) return null;
+    final behind = backdrop ?? darkBackgroundColor;
+    final transform = strategy;
+    var darkest = 1.0, lightest = 0.0;
+    var changed = false;
+    final adapted = layers.mapColors((color) {
+      final result = surface(
+        color,
+        sourceBackdrop: sourceBackdrop,
+        backdrop: behind,
+      );
+      if (transform is HtmlOklabColorTransform) {
+        final painted = Color.alphaBlend(result, behind);
+        final luminance = painted.computeLuminance();
+        if (luminance < darkest) darkest = luminance;
+        if (luminance > lightest) lightest = luminance;
+        changed |= !HtmlColorContext.sameColor(
+          painted,
+          Color.alphaBlend(color, sourceBackdrop),
+        );
+      }
+      return result;
+    });
+    if (!changed || transform is! HtmlOklabColorTransform) return adapted;
+
+    // Text is chosen against the lightest stop. A yellow highlight or a
+    // mid-grey stop can qualify for dark ink there while leaving the same
+    // label nearly invisible at the darker end. Keep one text polarity
+    // across the gradient, including for large labels on nested spans.
+    var ceiling = 1.0;
+    for (final floor in [transform.largeTextContrast, transform.textContrast]) {
+      // Contrast of black against luminance L is (L + .05) / .05.
+      final threshold = (floor - 1) * .05;
+      if (darkest < threshold && lightest >= threshold && threshold < ceiling) {
+        ceiling = threshold * .95;
+      }
+    }
+    if (lightest <= ceiling) return adapted;
+    return adapted.mapColors(
+      (color) => htmlCapGradientStop(color, behind, ceiling),
+    );
+  }
 }

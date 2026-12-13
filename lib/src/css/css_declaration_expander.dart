@@ -81,6 +81,8 @@ class CssDeclarationExpander {
         return _sides(source, 'border-%-color', CssColor.isValidComponent);
       case 'border':
         return _border(source, _sideNames);
+      case 'border-inline' || 'border-block':
+        return _border(source, ['$side-start', '$side-end']);
       case 'border-radius':
         return _borderRadius(source);
       case 'flex':
@@ -125,21 +127,41 @@ class CssDeclarationExpander {
         return _textDecoration(source);
       case 'font-variant':
         return _fontVariant(source);
-      case 'gap':
+      case 'gap' ||
+          'margin-inline' ||
+          'padding-inline' ||
+          'margin-block' ||
+          'padding-block' ||
+          'border-inline-width' ||
+          'border-inline-style' ||
+          'border-inline-color' ||
+          'border-block-width' ||
+          'border-block-style' ||
+          'border-block-color':
         if (words.length > 2) return null;
-        final texts = [for (final word in words) source.text(word)];
-        if (!texts.every(
-          (text) => CssPropertyRegistry.isValidLonghand('row-gap', text),
-        )) {
+        final first = source.text(words.first);
+        final last = words.length == 1 ? first : source.text(words.last);
+        final names = info.longhands;
+        if (!CssPropertyRegistry.isValidLonghand(names.first, first) ||
+            (words.length == 2 &&
+                !CssPropertyRegistry.isValidLonghand(names.last, last))) {
           return null;
         }
-        return {'row-gap': texts.first, 'column-gap': texts.last};
+        return {names.first: first, names.last: last};
     }
-    if (_sideNames.contains(side)) return _border(source, [side]);
+    if (_sideNames.contains(side) || _logicalSides.contains(side)) {
+      return _border(source, [side]);
+    }
     return null;
   }
 
   static const _sideNames = ['top', 'right', 'bottom', 'left'];
+  static const _logicalSides = [
+    'block-start',
+    'block-end',
+    'inline-start',
+    'inline-end',
+  ];
   static const _corners = [
     'top-left',
     'top-right',

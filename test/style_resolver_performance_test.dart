@@ -259,6 +259,26 @@ void main() {
   });
 
   group('match budget', () {
+    test('a larger budget retries an incomplete plain-text cascade', () {
+      const html =
+          '<style>html body div p.hide{display:none}</style>'
+          '<div><p class="hide">Marker</p><p>Body</p></div>';
+      final parsed = HtmlEmailParser().parse(html);
+      const limited = HtmlRenderConfig(maxCssMatchVisits: 1);
+      expect(extractHtmlPlainText(parsed, config: limited), contains('Marker'));
+
+      final fresh = extractHtmlPlainText(HtmlEmailParser().parse(html));
+      expect(fresh, 'Body');
+      expect(extractHtmlPlainText(parsed), fresh);
+
+      // A complete cascade needs no selector work even at the smaller budget.
+      final next = _resolver(parsed.stylesheet, width: 600, maxVisits: 1);
+      final hidden = parsed.root.querySelector('.hide')!;
+      expect(next.sheetDeclarationsFor(hidden).values['display'], 'none');
+      expect(next.stats.selectorMatches, 0);
+      expect(next.stats.reusedCascades, 1);
+    });
+
     test('elements styled before the budget ran out keep their rules', () {
       final sheet = CssParser.parseStylesheet(
         'p{color:#ff0000} ${List.generate(50, (i) => 'p[data-x="$i"]{color:blue}').join(' ')}',
