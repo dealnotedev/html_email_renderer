@@ -70,15 +70,6 @@ final class _MixedHtml {
   }
 }
 
-final _thisMessage = Uri.parse('thismessage:/');
-
-String? _locationKey(String raw, Uri? base) {
-  final value = HtmlNormalizedUrl.parse(raw);
-  if (value.isEmpty || value.isFragment) return null;
-  final url = value.resolveAgainst(base ?? _thisMessage).uri;
-  return url?.removeFragment().normalizePath().toString();
-}
-
 String? _cidKey(String source) {
   var id = source.substring(4);
   try {
@@ -106,7 +97,7 @@ final class _RelatedScope {
         _ids.putIfAbsent(id.toLowerCase(), () => alias);
       }
       if (resource.part.location case final location?) {
-        final key = _locationKey(location, resource.locationBase);
+        final key = mimeLocationKey(location, resource.locationBase);
         if (key != null) _locations.putIfAbsent(key, () => alias);
       }
     }
@@ -121,7 +112,7 @@ final class _RelatedScope {
     if (url.isEmpty) return null;
     final isCid =
         url.length >= 4 && url.substring(0, 4).toLowerCase() == 'cid:';
-    final key = isCid ? _cidKey(url) : _locationKey(url, null);
+    final key = isCid ? _cidKey(url) : mimeLocationKey(url, null);
     if (key == null) return null;
     for (
       _RelatedScope? current = this;

@@ -387,6 +387,7 @@ final class MimeEmailInlinePart {
     required this.contentId,
     this.scopedContentId,
     required this.contentLocation,
+    this.contentLocationBase,
     required this.mediaType,
     required this.fileName,
     required this.bytes,
@@ -404,8 +405,12 @@ final class MimeEmailInlinePart {
   /// identifier so its local reference survives composition.
   final String? scopedContentId;
 
-  /// The location, when declared.
+  /// The original MIME Content-Location, when declared.
   final String? contentLocation;
+
+  /// The MIME base for this resource's [contentLocation]. It may differ
+  /// from [MimeEmail.htmlLocation] when the HTML lives in a subdirectory.
+  final Uri? contentLocationBase;
 
   /// The MIME media type.
   final String mediaType;
@@ -419,7 +424,8 @@ final class MimeEmailInlinePart {
   /// A bounded basename suitable for offering as a save name.
   String get safeFileName => _safeFileName(fileName);
 
-  /// Whether the selected body refers to this part by CID.
+  /// Whether the selected body refers to this part by CID or a matching
+  /// Content-Location. Location detection uses the renderer's analysis limits.
   final bool isReferenced;
 
   Object get _key => (
@@ -427,6 +433,7 @@ final class MimeEmailInlinePart {
     contentId,
     scopedContentId,
     contentLocation,
+    contentLocationBase,
     mediaType,
     fileName,
     isReferenced,
@@ -625,6 +632,8 @@ final class MimeEmail {
   });
 
   /// Wraps display bodies and CID data that a host has already decoded.
+  /// Empty or whitespace-only HTML is treated as absent, as in a MIME
+  /// alternative. Nonempty HTML is preserved verbatim.
   factory MimeEmail.fromBodies({
     String? html,
     String? plainText,
@@ -633,6 +642,7 @@ final class MimeEmail {
     Map<String, Uint8List> inlineImages = const {},
     String? subject,
   }) {
+    if (html != null && html.trim().isEmpty) html = null;
     final kind = html == null
         ? plainText == null
               ? MimeEmailBodyKind.none

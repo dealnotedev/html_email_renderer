@@ -54,7 +54,11 @@ text where available and extracts readable text from each HTML-only body part.
 It applies `format=flowed` and `delsp` to each authored part before joining the
 text. For a single plain-text part, the view helpers carry those parameters to
 the renderer. Signed messages expose their body and signature separately.
-Encrypted messages are opaque.
+Encrypted messages are opaque. An attached S/MIME file in a mixed message
+stays in the attachment list while the readable body remains available.
+
+For bodies decoded by your application, `MimeEmail.fromBodies` treats empty
+or whitespace-only HTML as absent and uses the supplied plain text if present.
 
 When several HTML parts are displayed together, each part resolves its links
 and image URLs using its own MIME Content-Location and any HTML base. Relative
@@ -83,9 +87,16 @@ Applications can add decoders through `MimeEmailCharsets`.
 
 The resolver satisfies `cid:` and matching Content-Location references from
 local parts before applying the renderer's remote image policy. It also resolves
-relative locations within their related group. In mixed HTML, matched images
-use branch-specific CID aliases when the body is assembled. Read the authored
-header in `contentId` and use `scopedContentId`, when present, with
+relative locations within their related group. Each inline part keeps the
+original `contentLocation` and the MIME `contentLocationBase` for resolving it.
+The HTML and related images may have different bases. For example, an image
+at `agenda/art/map.png` in a related group can be referenced as `art/map.png`
+from `agenda/message.html`. The `isReferenced` flag includes matching locations
+detected within the renderer's default analysis limits.
+
+In mixed HTML, matched images use branch-specific CID aliases when the body
+is assembled. Read the authored header in `contentId` and use
+`scopedContentId`, when present, with
 `inlineImageBytes` for direct viewers. The direct bytes helper also accepts
 an authored CID that identifies a single resource. The image report's
 `hasBlockedRemoteContent` is the signal for a

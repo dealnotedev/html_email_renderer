@@ -59,12 +59,24 @@ final class MimeEmailParser {
     };
     final htmlParts = chosen.htmlParts.take(2).toList();
     final scopesUrls = htmlParts.length > 1;
+    final htmlLocation = htmlParts.length == 1
+        ? htmlParts.single.location ?? chosen.location
+        : chosen.location;
     final composer = chosen.composed
         ? _MixedHtml(_parts, chosenInline, scopesUrls)
         : null;
     final html = composer?.compose(chosen) ?? chosen.html;
     final plain = chosen.plain ?? _plainComposition(chosen.composition);
     final references = html == null ? const <String>{} : _cidReferences(html);
+    // Composed HTML with several bases already uses scoped CID aliases.
+    final byLocation = html == null || scopesUrls
+        ? const <_RawPart>{}
+        : _locationReferences(
+            html,
+            htmlLocation,
+            chosenInline.values,
+            references,
+          );
     final referenceImages = references.isEmpty
         ? const <_RawPart>{}
         : _cidFallbackImages(root);
@@ -88,9 +100,10 @@ final class MimeEmailParser {
       final id = related ? resource.id : part.id;
       final scopedId = composer?.aliases[part];
       final key = (scopedId ?? id)?.toLowerCase();
-      final referenced = key != null && references.contains(key);
+      final referencedByCid = key != null && references.contains(key);
+      final referenced = referencedByCid || byLocation.contains(part);
       final fallback =
-          referenced &&
+          referencedByCid &&
           referenceImages.contains(part) &&
           !chosenIds.contains(key);
       if (related || fallback) {
@@ -104,6 +117,9 @@ final class MimeEmailParser {
             contentId: id,
             scopedContentId: scopedId,
             contentLocation: part.location,
+            contentLocationBase: part.location == null
+                ? null
+                : resource?.locationBase,
             mediaType: part.mediaType,
             fileName: part.fileName,
             bytes: _decodedCopy(part),
@@ -183,9 +199,7 @@ final class MimeEmailParser {
       html: html,
       plainText: plain,
       isComposedBody: chosen.composed,
-      htmlLocation: htmlParts.length == 1
-          ? htmlParts.single.location ?? chosen.location
-          : chosen.location,
+      htmlLocation: htmlLocation,
       inlineParts: List.unmodifiable(inline),
       attachments: List.unmodifiable(attachments),
       isSigned: chosen.signed,
@@ -399,6 +413,14 @@ final class MimeEmailParser {
     Uri? enclosingLocation,
   }) {
     if (part.opaque) return _Choice();
+    // Classify a file before inspecting the body's media type. A .p7m
+    // attachment belongs to the file list even when its contents are opaque.
+    if (!allowAttachedBody &&
+        part.type.type != 'multipart' &&
+        part.disposition != 'inline' &&
+        (part.fileName != null || part.disposition != null)) {
+      return _Choice();
+    }
     final location =
         _httpLocation(part.location, enclosingLocation) ?? enclosingLocation;
     final mediaType = part.mediaType;
@@ -411,11 +433,6 @@ final class MimeEmailParser {
         ..used.add(part);
     }
     if (part.type.type != 'multipart') {
-      if (!allowAttachedBody &&
-          part.disposition != 'inline' &&
-          (part.fileName != null || part.disposition != null)) {
-        return _Choice();
-      }
       switch (mediaType) {
         case 'text/html':
           final html = _text(part, html: true);
@@ -751,6 +768,44 @@ Uri? _httpLocation(String? value, Uri? enclosingLocation) {
 final _htmlEscape = HtmlEscape(HtmlEscapeMode.attribute);
 
 String _escape(String value) => _htmlEscape.convert(value);
+
+Set<_RawPart> _locationReferences(
+  String html,
+  Uri? htmlLocation,
+  Iterable<_InlineReference> resources,
+  Set<String> cids,
+) {
+  final locations = <String, _RawPart>{};
+  for (final resource in resources) {
+    final location = resource.part.location;
+    if (location == null) continue;
+    final key = mimeLocationKey(
+      location,
+      resource.locationBase ?? htmlLocation,
+    );
+    if (key != null) locations.putIfAbsent(key, () => resource.part);
+  }
+  // Avoid parsing the HTML for CID-only messages. The bounded analysis
+  // handles HTML bases and CSS without rewriting a single authored body.
+  if (locations.values.every((part) => cids.contains(part.id?.toLowerCase()))) {
+    return const {};
+  }
+  final analysis = analyzeHtmlEmail(
+    html,
+    config: HtmlRenderConfig(baseUri: htmlLocation, autoLinkify: false),
+    options: const HtmlAnalysisOptions(
+      previewLength: 0,
+      maxLinks: 0,
+      quoteDetectors: [],
+      signatureDetectors: [],
+      inlineCssDiagnostics: false,
+    ),
+  );
+  return {
+    for (final resource in analysis.resources)
+      ?locations[mimeLocationKey(resource.url, null)],
+  };
+}
 
 Set<String> _cidReferences(String html) {
   final result = <String>{};

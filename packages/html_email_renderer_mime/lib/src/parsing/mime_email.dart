@@ -17,6 +17,8 @@ import 'package:html_email_renderer/html_email_renderer.dart'
         normalizeHtmlPlainText,
         rewriteHtmlPartUrls;
 
+import 'content_location.dart';
+
 part 'address.dart';
 part 'charset.dart';
 part 'content_type.dart';

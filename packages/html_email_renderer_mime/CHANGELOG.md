@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Fall back to the authored plain text when `MimeEmail.fromBodies` receives
+  empty or whitespace-only HTML.
+- Keep attached S/MIME files available alongside the readable message body.
+- Resolve a related image's relative Content-Location against its MIME group
+  even when a single HTML body lives in a subdirectory. Expose the base as
+  `MimeEmailInlinePart.contentLocationBase` and count matching locations in
+  `isReferenced`.
+
 ## 0.1.0
 
 - Parse bounded MIME messages from bytes, streams or Flutter's `compute`.

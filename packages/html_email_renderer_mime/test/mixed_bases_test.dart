@@ -66,6 +66,80 @@ MimeEmail _twoHtmlParts() => _parse(
 );
 
 void main() {
+  test('single HTML and its related images resolve from their own bases', () {
+    const html = '<img src="art/map.png">';
+    final email = _parse(
+      _multipart('related', 'one', [
+        _part(
+          'text/html',
+          html,
+          headers: 'Content-Location: agenda/message.html\r\n',
+        ),
+        _image('LOCAL_IMAGE', 'agenda/art/map.png'),
+        _image('UNUSED', 'agenda/art/other.png', id: 'other@example.test'),
+      ], location: 'https://south.example.test/portal/'),
+    );
+    expect(email.html, html);
+    expect(email.inlineParts.first.contentLocation, 'agenda/art/map.png');
+    expect(
+      email.inlineParts.first.contentLocationBase,
+      Uri.parse('https://south.example.test/portal/'),
+    );
+    for (final url in [
+      'cid:map@example.test',
+      'art/map.png',
+      'https://south.example.test/portal/agenda/art/map.png',
+    ]) {
+      expect(email.inlineImageBytes(url)?.bytes, ascii.encode('LOCAL_IMAGE'));
+      expect(
+        email
+            .imageResolver()
+            .resolveRequest(HtmlImageRequest(src: url))
+            .hasImage,
+        isTrue,
+      );
+    }
+    expect(email.inlineImageBytes('agenda/art/map.png'), isNull);
+    expect(email.inlineParts.map((part) => part.isReferenced), [true, false]);
+  });
+
+  test('a nested related CSS image can match by location alone', () {
+    const html =
+        '<base href="../assets/"><div style="background-image:url(map.png)">Map</div>';
+    final email = _parse(
+      _multipart('mixed', 'outer', [
+        _multipart('related', 'inner', [
+          _part(
+            'text/html',
+            html,
+            headers: 'Content-Location: agenda/message.html\r\n',
+          ),
+          _part(
+            'image/png',
+            'CSS',
+            headers: 'Content-Location: assets/map.png\r\n',
+          ),
+        ], location: 'issue/'),
+        _part('text/plain', 'Footer'),
+      ], location: 'https://example.test/archive/'),
+    );
+    expect(email.html, startsWith(html));
+    expect(email.inlineParts.single.contentId, isNull);
+    expect(email.inlineParts.single.isReferenced, isTrue);
+    expect(
+      email
+          .inlineImageBytes(
+            'map.png',
+            documentBaseUri: Uri.parse(
+              'https://example.test/archive/issue/assets/',
+            ),
+          )
+          ?.bytes,
+      ascii.encode('CSS'),
+    );
+    expect(email.inlineImageBytes('map.png'), isNull);
+  });
+
   test('mixed HTML keeps local CIDs, locations and bases with their parts', () {
     final email = _twoHtmlParts();
     final body = email.html!;

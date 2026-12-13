@@ -19,6 +19,18 @@ String _multipart(String type, Iterable<String> parts) => _part(
 );
 
 void main() {
+  test('decoded whitespace-only HTML yields to the authored text', () {
+    final email = MimeEmail.fromBodies(html: ' \t\n', plainText: 'Greetings');
+    expect(email.bodyKind, MimeEmailBodyKind.plainText);
+    expect(email.html, isNull);
+    expect(email.root.contentType.mediaType, 'text/plain');
+    expect(email.root.encodedLength, 'Greetings'.length);
+    expect(email.toHtmlEmailView()?.plainText, 'Greetings');
+    expect(email.toSliverHtmlEmail()?.html, isNull);
+    expect(MimeEmail.fromBodies(html: '').bodyKind, MimeEmailBodyKind.none);
+    expect(MimeEmail.fromBodies(html: ' <p>A</p> ').html, ' <p>A</p> ');
+  });
+
   test('uses the last supported alternative and retains calendar data', () {
     final email = _parse(
       _multipart('alternative', [
@@ -90,6 +102,25 @@ void main() {
     expect(digest.attachments.single.bytes, isNull);
     expect(digest.attachments.single.size, greaterThan(30));
     expect(digest.root.children.single.path, '1');
+  });
+
+  test('an attached .p7m file leaves the mixed body readable', () {
+    for (final type in ['application/pkcs7-mime', 'application/x-pkcs7-mime']) {
+      final file =
+          'Content-Type: $type\n'
+          'Content-Disposition: attachment; filename="file.p7m"\n\nEXAMPLE';
+      final email = _parse(
+        _multipart('mixed', [_part('text/plain', 'Body text'), file]),
+      );
+      expect(email.plainText?.text, 'Body text');
+      expect(email.attachments.single.fileName, 'file.p7m');
+      expect(email.attachments.single.bytes, ascii.encode('EXAMPLE'));
+      expect(email.isEncrypted, isFalse);
+      expect(email.warnings, isEmpty);
+
+      // An S/MIME envelope at the message root can itself be marked attached.
+      expect(_parse(file).isEncrypted, isTrue);
+    }
   });
 
   test('warns on a missing root and keeps the first CID without network', () {

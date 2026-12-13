@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:html_email_renderer/html_email_renderer.dart';
 
+import '../parsing/content_location.dart';
 import '../parsing/mime_email.dart';
 
 /// Resolves a message's CID and Content-Location images before applying
@@ -44,7 +45,11 @@ class MimeEmailImageResolver extends DefaultHtmlImageResolver {
           ? id
           : contentIds[id.toLowerCase()];
     }
-    return contentLocations[_location(source, documentBaseUri ?? locationBase)];
+    if (contentLocations.isEmpty) return null;
+    return contentLocations[mimeLocationKey(
+      source,
+      documentBaseUri ?? locationBase,
+    )];
   }
 
   static String _cidSource(String id) => 'cid:${Uri.encodeComponent(id)}';
@@ -158,20 +163,6 @@ String? _authoredCid(String source) {
   return id;
 }
 
-String? _location(String value, Uri? base) {
-  try {
-    final uri = Uri.parse(value);
-    return (uri.hasScheme
-            ? uri
-            : (base ?? Uri.parse('thismessage:/')).resolveUri(uri))
-        .removeFragment()
-        .normalizePath()
-        .toString();
-  } on FormatException {
-    return null;
-  }
-}
-
 class _InlineIndex {
   _InlineIndex(MimeEmail email) {
     final imageBytes = <String, Uint8List>{};
@@ -193,7 +184,8 @@ class _InlineIndex {
         contentIds.putIfAbsent(key.toLowerCase(), () => key);
       }
       if (part.contentLocation case final location?) {
-        if (_location(location, email.htmlLocation) case final normalized?) {
+        final base = part.contentLocationBase ?? email.htmlLocation;
+        if (mimeLocationKey(location, base) case final normalized?) {
           contentLocations.putIfAbsent(normalized, () => key);
         }
       }
