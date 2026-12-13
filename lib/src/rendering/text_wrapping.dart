@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../accessibility/paragraph_semantics.dart';
@@ -23,6 +24,7 @@ class WrappingTextSpan extends TextSpan {
     super.onEnter,
     super.onExit,
     super.semanticsLabel,
+    super.semanticsIdentifier,
     super.locale,
     super.spellOut,
   });
@@ -42,14 +44,16 @@ bool preservesWhitespace(InlineSpan span) =>
 
 /// A copy of [span] with the given fields replaced. The copy keeps the
 /// span's wrapping policy and white-space preservation, and the kind of
-/// span ([CopyAsTextSpan], [InlineBoxSpan], [HtmlLinkGroupSpan]). A [style]
-/// replaces the style of a plain or copy-as span.
+/// span ([CopyAsTextSpan], [InlineBoxSpan], [HtmlLinkGroupSpan]). A plain
+/// or copy-as span also accepts [onEnter] and [onExit].
 TextSpan copyTextSpan(
   TextSpan span, {
   String? text,
   List<InlineSpan>? children,
   GestureRecognizer? recognizer,
   MouseCursor? cursor,
+  PointerEnterEventListener? onEnter,
+  PointerExitEventListener? onExit,
   String? semanticsLabel,
   TextStyle? style,
 }) {
@@ -58,6 +62,7 @@ TextSpan copyTextSpan(
   }
   if (span is InlineBoxSpan) {
     return span.copy(
+      style: style,
       text: text,
       children: children,
       recognizer: recognizer,
@@ -67,6 +72,7 @@ TextSpan copyTextSpan(
   }
   if (span is HtmlLinkGroupSpan) {
     return span.copy(
+      style: style,
       text: text,
       children: children,
       recognizer: recognizer,
@@ -94,8 +100,8 @@ TextSpan copyTextSpan(
         style: style ?? span.style,
         recognizer: recognizer ?? span.recognizer,
         mouseCursor: cursor ?? span.mouseCursor,
-        onEnter: span.onEnter,
-        onExit: span.onExit,
+        onEnter: onEnter ?? span.onEnter,
+        onExit: onExit ?? span.onExit,
         semanticsLabel: semanticsLabel ?? span.semanticsLabel,
         locale: span.locale,
         spellOut: span.spellOut,
@@ -110,9 +116,10 @@ TextSpan copyTextSpan(
     style: style ?? span.style,
     recognizer: recognizer ?? span.recognizer,
     mouseCursor: cursor ?? span.mouseCursor,
-    onEnter: span.onEnter,
-    onExit: span.onExit,
+    onEnter: onEnter ?? span.onEnter,
+    onExit: onExit ?? span.onExit,
     semanticsLabel: semanticsLabel ?? span.semanticsLabel,
+    semanticsIdentifier: span.semanticsIdentifier,
     locale: span.locale,
     spellOut: span.spellOut,
   );
@@ -284,6 +291,22 @@ bool _isNonJoiningLetter(String text, int start, int end) {
 }
 
 class ParagraphWrap {
+  /// Prefer breaks between groups of digits in a squeezed order number
+  /// or date. Keep the full line as its preferred width and preserve
+  /// authored break opportunities, selection and spoken text.
+  ParagraphWrap.squeezedCell(TextSpan source) : text = source {
+    final plain = source.toPlainText(includeSemanticsLabels: false);
+    if (plain.contains(softBreak)) return;
+    final breaks = [
+      for (final match in _digitSeparator.allMatches(plain)) match.end,
+    ];
+    if (breaks.isEmpty) return;
+    text = insertSoftBreaks(source, breaks, preserveSemantics: true);
+    hasVisualBreaks = true;
+  }
+
+  static final _digitSeparator = RegExp(r'\p{Nd}-(?=\p{Nd})', unicode: true);
+
   ParagraphWrap(TextSpan source) : text = source {
     final layoutBreaks = <int>[];
     final intrinsicBreaks = <int>[];
@@ -299,7 +322,11 @@ class ParagraphWrap {
         return true;
       }
       final run = span.text!;
-      authoredSoftBreak |= run.contains(softBreak);
+      // Silent markers give inline images and styled line breaks their
+      // metrics. They must not disable break-all elsewhere on the line.
+      if (span is! CopyAsTextSpan || !span.silent) {
+        authoredSoftBreak |= run.contains(softBreak);
+      }
       final wrapping = span is WrappingTextSpan ? span.wrapping : null;
       if (wrapping == null) {
         offset += run.length;

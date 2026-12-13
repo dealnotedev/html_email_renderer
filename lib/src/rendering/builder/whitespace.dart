@@ -11,6 +11,7 @@ library;
 
 import 'package:flutter/painting.dart';
 
+import '../../analysis/html_quote_text.dart';
 import '../html_build_result.dart';
 import '../layout/float_flow.dart' show floatAnchorMark;
 import '../text_wrapping.dart';
@@ -87,6 +88,50 @@ void collapseAdjacentSpaces(List<InlineSpan> spans) {
   }
 
   for (var i = 0; i < spans.length; i++) {
+    spans[i] = visit(spans[i]);
+  }
+}
+
+/// Drop the single collapsed space before each forced line break. In a
+/// signature like `<b>Alex </b><br>`, the break belongs to a different
+/// span. Walk backwards to keep the original link and style boundaries.
+void trimSpacesBeforeBreaks(List<InlineSpan> spans) {
+  var beforeBreak = false;
+  InlineSpan visit(InlineSpan span) {
+    if (span is! TextSpan || preservesWhitespace(span)) {
+      beforeBreak = false;
+      return span;
+    }
+    List<InlineSpan>? changed;
+    if (span.children case final children?) {
+      for (var i = children.length - 1; i >= 0; i--) {
+        final child = visit(children[i]);
+        if (!identical(child, children[i])) {
+          (changed ??= List.of(children))[i] = child;
+        }
+      }
+    }
+    final text = span.text;
+    String? trimmed;
+    if (text != null &&
+        text.isNotEmpty &&
+        !(span is CopyAsTextSpan && span.silent && text == softBreak)) {
+      // The final space of the mail signature separator "-- " is part
+      // of the delimiter in copied text.
+      if (beforeBreak &&
+          text.endsWith(' ') &&
+          !HtmlQuoteText.isSignatureDelimiter(text)) {
+        trimmed = text.substring(0, text.length - 1);
+      }
+      if (trimmed == null || trimmed.isNotEmpty) {
+        beforeBreak = text.startsWith('\n');
+      }
+    }
+    if (trimmed == null && changed == null) return span;
+    return copyTextSpan(span, text: trimmed, children: changed);
+  }
+
+  for (var i = spans.length - 1; i >= 0; i--) {
     spans[i] = visit(spans[i]);
   }
 }

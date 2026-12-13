@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../widget/html_ink_overflow.dart';
 import '../dry_baseline.dart';
 import '../positioned_box.dart'
     show cssHitPositionedOutside, cssPaintLayerOf, cssPaintOrder;
@@ -11,6 +12,9 @@ import '../vertical_align_box.dart';
 import 'collapsed_borders.dart';
 import 'column_widths.dart';
 import 'row_heights.dart';
+
+/// The layout of the containing table, if any.
+enum CssTableParent { none, auto, fixed }
 
 /// How a table cell's content sits in the cell when the row is taller than
 /// the content (CSS `vertical-align` on a table cell).
@@ -284,11 +288,13 @@ class CssTable extends MultiChildRenderObjectWidget {
     this.minWidth,
     this.minWidthPercent,
     this.maxWidth,
+    this.maxWidthPercent,
     this.height,
     this.heightPercent,
     this.horizontalSpacing = 0,
     this.verticalSpacing = 0,
     this.fixedLayout = false,
+    this.parentGrid = CssTableParent.none,
     this.textDirection = TextDirection.ltr,
     this.collapsedBorders,
     this.semantics = CssTableSemantics.layout,
@@ -333,6 +339,9 @@ class CssTable extends MultiChildRenderObjectWidget {
   /// The grid's `max-width`, if any.
   final double? maxWidth;
 
+  /// The grid's `max-width` as a percentage of the containing block.
+  final double? maxWidthPercent;
+
   /// The grid's specified height, distributed to the rows when they are
   /// shorter.
   final double? height;
@@ -351,6 +360,10 @@ class CssTable extends MultiChildRenderObjectWidget {
 
   /// Whether `table-layout:fixed` applies (only with a [width]).
   final bool fixedLayout;
+
+  /// A parent grid needs the content minimum to allocate its columns.
+  /// At the root, a long wrapping value should not shrink the message.
+  final CssTableParent parentGrid;
 
   /// The direction columns run in.
   final TextDirection textDirection;
@@ -389,11 +402,13 @@ class CssTable extends MultiChildRenderObjectWidget {
     minWidth: minWidth,
     minWidthPercent: minWidthPercent,
     maxWidth: maxWidth,
+    maxWidthPercent: maxWidthPercent,
     height: height,
     heightPercent: heightPercent,
     horizontalSpacing: horizontalSpacing,
     verticalSpacing: verticalSpacing,
     fixedLayout: fixedLayout,
+    parentGrid: parentGrid,
     textDirection: textDirection,
     collapsedBorders: collapsedBorders,
     semantics: semantics,
@@ -416,11 +431,13 @@ class CssTable extends MultiChildRenderObjectWidget {
       ..minWidth = minWidth
       ..minWidthPercent = minWidthPercent
       ..maxWidth = maxWidth
+      ..maxWidthPercent = maxWidthPercent
       ..height = height
       ..heightPercent = heightPercent
       ..horizontalSpacing = horizontalSpacing
       ..verticalSpacing = verticalSpacing
       ..fixedLayout = fixedLayout
+      ..parentGrid = parentGrid
       ..textDirection = textDirection
       ..collapsedBorders = collapsedBorders
       ..semantics = semantics
@@ -450,7 +467,8 @@ class CssTable extends MultiChildRenderObjectWidget {
 class RenderCssTable extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, CssTableCellParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, CssTableCellParentData> {
+        RenderBoxContainerDefaultsMixin<RenderBox, CssTableCellParentData>,
+        HtmlBlockOverflow {
   /// Creates the render object; see [CssTable] for the arguments.
   RenderCssTable({
     required this._rowCount,
@@ -463,11 +481,13 @@ class RenderCssTable extends RenderBox
     this._minWidth,
     this._minWidthPercent,
     this._maxWidth,
+    this._maxWidthPercent,
     this._height,
     this._heightPercent,
     this._horizontalSpacing = 0,
     this._verticalSpacing = 0,
     this._fixedLayout = false,
+    this._parentGrid = CssTableParent.none,
     this._textDirection = TextDirection.ltr,
     this._collapsedBorders,
     this._semantics = CssTableSemantics.layout,
@@ -577,7 +597,9 @@ class RenderCssTable extends RenderBox
         (available + _percentBasisExtra) * percent / 100 - _percentInset,
       );
     }
-    return minimum;
+    // The fitted view already reserved the declared minimum, up to its
+    // scale floor. Cells painted outside the grid cannot receive taps.
+    return _squeezeToFit ? math.min(available, minimum) : minimum;
   }
 
   double? _maxWidth;
@@ -588,6 +610,25 @@ class RenderCssTable extends RenderBox
     if (value == _maxWidth) return;
     _maxWidth = value;
     markNeedsLayout();
+  }
+
+  double? _maxWidthPercent;
+
+  /// See [CssTable.maxWidthPercent].
+  double? get maxWidthPercent => _maxWidthPercent;
+  set maxWidthPercent(double? value) {
+    if (value == _maxWidthPercent) return;
+    _maxWidthPercent = value;
+    markNeedsLayout();
+  }
+
+  double? _resolvedMaxWidth(double available) {
+    final percent = _maxWidthPercent;
+    if (percent == null || !available.isFinite) return _maxWidth;
+    return math.max(
+      0.0,
+      (available + _percentBasisExtra) * percent / 100 - _percentInset,
+    );
   }
 
   double? _height;
@@ -694,6 +735,16 @@ class RenderCssTable extends RenderBox
     if (value == _semantics) return;
     _semantics = value;
     markNeedsSemanticsUpdate();
+  }
+
+  CssTableParent _parentGrid;
+
+  /// See [CssTable.parentGrid].
+  CssTableParent get parentGrid => _parentGrid;
+  set parentGrid(CssTableParent value) {
+    if (value == _parentGrid) return;
+    _parentGrid = value;
+    markNeedsLayout();
   }
 
   bool _measureCells;
@@ -864,10 +915,22 @@ class RenderCssTable extends RenderBox
     double forcedMinWidth,
   ) {
     final insets = _borderInsets;
-    final available = offeredWidth.isFinite
+    // A mobile rule can reveal a fixed table inside a still zero-width
+    // float. Keep its columns at the declared width instead of stacking
+    // every glyph at x=0. The parent still controls clipping and hit tests.
+    final available =
+        offeredWidth == 0 && _width.fixed != null && _maxWidthPercent == null
+        ? _width.fixed!
+        : offeredWidth.isFinite
         ? math.max(0.0, offeredWidth - insets.horizontal)
         : double.infinity;
     final forcedMin = math.max(0.0, forcedMinWidth - insets.horizontal);
+    final cap = _resolvedMaxWidth(available);
+    // A percentage uses the containing block before the table's own
+    // margins. In a fitted reader the grid must fit between them.
+    final maximum = _squeezeToFit && available.isFinite
+        ? math.min(available, cap ?? available)
+        : cap;
     var width = _width;
     if (width.percent != null && !available.isFinite) {
       width = CssTableWidth.auto;
@@ -885,17 +948,29 @@ class RenderCssTable extends RenderBox
             available + _percentBasisExtra,
             inset: _percentInset,
           )!;
-      if (_maxWidth != null && used > _maxWidth!) used = _maxWidth!;
+      if (maximum != null && used > maximum) used = maximum;
       used = math.max(used, math.max(fixedSum, _resolvedMinWidth(available)));
       if (available.isFinite && used > available) {
         used = math.max(available, outer);
       }
       used = math.max(used, forcedMin);
-      return (
-        width: used,
-        columns: distributeFixedCssTableWidth(hints, math.max(0, used - outer)),
-        spacing: _horizontalSpacing,
+      final columns = distributeFixedCssTableWidth(
+        hints,
+        math.max(0, used - outer),
       );
+      final measures = _squeezeToFit && columns.length > 1
+          ? _fixedContentMeasures(columns, fixedSum > used)
+          : null;
+      if (measures != null) {
+        final fitted = fitFixedCssTableColumns(
+          widths: columns,
+          measures: measures,
+          available: used,
+          spacing: _horizontalSpacing,
+        );
+        return (width: used, columns: fitted.columns, spacing: fitted.spacing);
+      }
+      return (width: used, columns: columns, spacing: _horizontalSpacing);
     }
     final tooWide =
         width.fixed != null && available.isFinite && width.fixed! > available;
@@ -912,6 +987,7 @@ class RenderCssTable extends RenderBox
             inset: _percentInset,
           ) ??
           available;
+      if (maximum != null && used > maximum) used = maximum;
       used = math.max(
         math.max(used, outer),
         math.max(forcedMin, _resolvedMinWidth(available)),
@@ -929,15 +1005,61 @@ class RenderCssTable extends RenderBox
       percentBasis: available.isFinite ? available + _percentBasisExtra : null,
       inset: _percentInset,
       minWidth: math.max(forcedMin, _resolvedMinWidth(available)),
-      maxWidth: _maxWidth,
+      maxWidth: maximum,
       spacing: _horizontalSpacing,
-      squeeze: tooWide || _squeezeToFit,
+      squeeze: _squeezeToFit
+          ? CssTableSqueeze.preserveShortColumns
+          : tooWide
+          ? CssTableSqueeze.proportional
+          : CssTableSqueeze.none,
     );
     return (
       width: layout.width,
       columns: layout.columns,
       spacing: layout.spacing,
     );
+  }
+
+  // A 100% first column can leave a payment link in a zero-width cell.
+  // Check each actual span before paying for full automatic measurements.
+  List<CssTableColumnMeasure>? _fixedContentMeasures(
+    List<double> columns,
+    bool overcommitted,
+  ) {
+    try {
+      if (overcommitted || _needsColumnSpace(columns)) return _measureColumns();
+    } on FlutterError {
+      // A custom cell can contain a LayoutBuilder without intrinsic
+      // dimensions. Its fixed grid still works without this optional pass.
+    }
+    return null;
+  }
+
+  bool _needsColumnSpace(List<double> columns) {
+    for (
+      var child = firstChild;
+      child != null;
+      child = _data(child).nextSibling
+    ) {
+      final data = _data(child);
+      if (!_inGrid(data) || _columnSpan(data) == _columnCount) continue;
+      final available = _spanWidth(data, columns, _horizontalSpacing);
+      // Images can shrink all the way to zero in intrinsic layout. A
+      // collapsed column would make an image-only action disappear.
+      if (available <= precisionErrorTolerance &&
+          (data.softMinWidth ?? 0) > 0) {
+        return true;
+      }
+      final minimum = math.max(
+        data.minWidth ?? 0.0,
+        child.getMinIntrinsicWidth(double.infinity),
+      );
+      if (math.min(minimum, data.maxWidth ?? double.infinity) >
+          available + precisionErrorTolerance) {
+        return true;
+      }
+    }
+    return false;
   }
 
   double _spanWidth(
@@ -960,6 +1082,25 @@ class RenderCssTable extends RenderBox
     if (_isEmpty) return 0;
     final insets = _borderInsets.horizontal;
     if (_fixedLayout && !_width.isAuto) {
+      // A nested percentage grid can have no pixel hints at all. In a
+      // fitted message its parent still needs room for the cell contents.
+      if (_parentGrid != CssTableParent.none &&
+          _squeezeToFit &&
+          _measureCells) {
+        try {
+          return cssTableMinContent(
+                _measureColumns(reporting: true),
+                spacing: _horizontalSpacing,
+                // A fixed parent uses this only to divide the available
+                // space. An auto parent also passes its minimum up to the
+                // message, where a fluid banner must be allowed to shrink.
+                soft: _parentGrid == CssTableParent.fixed,
+              ) +
+              insets;
+        } on FlutterError {
+          // Fall back to the authored widths for custom, non-intrinsic cells.
+        }
+      }
       var sum = _horizontalSpacing * (_columnCount + 1);
       for (final hint in _fixedColumnHints()) {
         sum += hint.fixed ?? 0;
@@ -1171,6 +1312,10 @@ class RenderCssTable extends RenderBox
   List<double> _rowTops = const [];
   List<double> _rowHeightsLaidOut = const [];
   double? _baseline;
+  Rect? _gridOverflow;
+
+  @override
+  Rect? get inkOverflowRect => _gridOverflow;
 
   /// The width of each logical column after the last layout.
   @visibleForTesting
@@ -1195,6 +1340,8 @@ class RenderCssTable extends RenderBox
       _columnLefts = _columnWidths = _rowTops = _rowHeightsLaidOut = const [];
       _baseline = null;
       size = constraints.smallest;
+      _gridOverflow = null;
+      updateBlockOverflow();
       return;
     }
     final insets = _borderInsets;
@@ -1271,7 +1418,14 @@ class RenderCssTable extends RenderBox
       lefts[c] = x;
       x += columns[c] + grid.spacing;
     }
-    final tops = [for (var r = 0; r < _rowCount; r++) _rowTop(r, heights)];
+    // Accumulate offsets once. A height-only spacer row contributes its
+    // height and spacing even though it has no cell to position.
+    final tops = List<double>.filled(_rowCount, 0);
+    var y = insets.top + _verticalSpacing;
+    for (var r = 0; r < _rowCount; r++) {
+      tops[r] = y;
+      y += heights[r] + _verticalSpacing;
+    }
     final gridWidth = grid.width;
     for (
       var child = firstChild;
@@ -1308,6 +1462,10 @@ class RenderCssTable extends RenderBox
         rows.gridHeight(_verticalSpacing) + insets.vertical,
       ),
     );
+    _gridOverflow = size.width == 0 && gridWidth > 0 && _width.fixed != null
+        ? Rect.fromLTWH(0, 0, gridWidth + insets.horizontal, size.height)
+        : null;
+    updateBlockOverflow();
   }
 
   /// The bottom of a cell's content box: the baseline of a cell without
@@ -1727,22 +1885,31 @@ class CssTableCellContent extends SingleChildRenderObjectWidget {
   const CssTableCellContent({
     super.key,
     this.verticalAlign = CssTableVerticalAlign.middle,
+    this.adaptivePadding,
     super.child,
   });
 
   /// How the content sits in the cell when the row is taller than it.
   final CssTableVerticalAlign verticalAlign;
 
+  /// Insets that can narrow to preserve a link or a word.
+  final ({double left, double right, bool keepWords})? adaptivePadding;
+
   @override
   RenderCssTableCellContent createRenderObject(BuildContext context) =>
-      RenderCssTableCellContent(verticalAlign: verticalAlign);
+      RenderCssTableCellContent(
+        verticalAlign: verticalAlign,
+        adaptivePadding: adaptivePadding,
+      );
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderCssTableCellContent renderObject,
   ) {
-    renderObject.verticalAlign = verticalAlign;
+    renderObject
+      ..verticalAlign = verticalAlign
+      ..adaptivePadding = adaptivePadding;
   }
 
   @override
@@ -1757,8 +1924,19 @@ class RenderCssTableCellContent extends RenderShiftedBox {
   /// Creates the render object; see [CssTableCellContent].
   RenderCssTableCellContent({
     this._verticalAlign = CssTableVerticalAlign.middle,
+    this._adaptivePadding,
     RenderBox? child,
   }) : super(child);
+
+  ({double left, double right, bool keepWords})? _adaptivePadding;
+  set adaptivePadding(({double left, double right, bool keepWords})? value) {
+    if (_adaptivePadding == value) return;
+    _adaptivePadding = value;
+    markNeedsLayout();
+  }
+
+  double get _horizontal =>
+      (_adaptivePadding?.left ?? 0) + (_adaptivePadding?.right ?? 0);
 
   CssTableVerticalAlign _verticalAlign;
 
@@ -1797,17 +1975,39 @@ class RenderCssTableCellContent extends RenderShiftedBox {
     return null;
   }
 
+  double _contentWidth(double width) {
+    final padding = _adaptivePadding;
+    if (padding == null || !width.isFinite) return width;
+    // Preserve the side ratio, leaving room for an icon or a few glyphs
+    // even if the original insets alone are wider than the column.
+    final normal = math.max(0.0, width - _horizontal);
+    if (!padding.keepWords && normal >= 64) return normal;
+    final usable = math.min(64.0, width * .75);
+    try {
+      final minimum = child!.getMinIntrinsicWidth(double.infinity);
+      // Use up to half of symmetric insets to avoid breaking a word.
+      final limit = padding.keepWords
+          ? math.max(usable, width - _horizontal / 2)
+          : width * .75;
+      return math.max(normal, math.min(math.max(minimum, usable), limit));
+    } on FlutterError {
+      return math.max(normal, usable);
+    }
+  }
+
   BoxConstraints _childConstraints(BoxConstraints constraints) {
     final loose = constraints.loosen();
     return constraints.hasBoundedWidth
-        ? loose.tighten(width: constraints.maxWidth)
+        ? loose.tighten(width: _contentWidth(constraints.maxWidth))
         : loose;
   }
 
   Size _sizeFor(BoxConstraints constraints, Size childSize) =>
       constraints.constrain(
         Size(
-          constraints.hasBoundedWidth ? constraints.maxWidth : childSize.width,
+          constraints.hasBoundedWidth
+              ? constraints.maxWidth
+              : childSize.width + _horizontal,
           childSize.height,
         ),
       );
@@ -1824,19 +2024,19 @@ class RenderCssTableCellContent extends RenderShiftedBox {
 
   @override
   double computeMinIntrinsicWidth(double height) =>
-      child?.getMinIntrinsicWidth(height) ?? 0;
+      (child?.getMinIntrinsicWidth(height) ?? 0) + _horizontal;
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
-      child?.getMaxIntrinsicWidth(height) ?? 0;
+      (child?.getMaxIntrinsicWidth(height) ?? 0) + _horizontal;
 
   @override
   double computeMinIntrinsicHeight(double width) =>
-      child?.getMinIntrinsicHeight(width) ?? 0;
+      child?.getMinIntrinsicHeight(_contentWidth(width)) ?? 0;
 
   @override
   double computeMaxIntrinsicHeight(double width) =>
-      child?.getMaxIntrinsicHeight(width) ?? 0;
+      child?.getMaxIntrinsicHeight(_contentWidth(width)) ?? 0;
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
@@ -1911,7 +2111,11 @@ class RenderCssTableCellContent extends RenderShiftedBox {
     // the table reads the content's own baseline.
     final shift = constraints.hasBoundedHeight ? cell?.baselineShift ?? 0 : 0.0;
     (child.parentData! as BoxParentData).offset = Offset(
-      0,
+      _horizontal > 0
+          ? (size.width - childSize.width) *
+                _adaptivePadding!.left /
+                _horizontal
+          : 0,
       _dy(size, child.size, shift),
     );
   }

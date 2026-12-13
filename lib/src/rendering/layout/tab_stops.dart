@@ -162,7 +162,8 @@ class RenderTabStops extends RenderProxyBox {
   /// result is the same at every paragraph width.
   TextSpan _adjust(
     TextSpan source,
-    List<double> boxWidths, {
+    List<double> boxWidths,
+    TextScaler textScaler, {
     List<int> wrapStarts = const [],
   }) {
     if (_adjusted != null &&
@@ -176,7 +177,9 @@ class RenderTabStops extends RenderProxyBox {
     int nextWrap() => wrap < wrapStarts.length ? wrapStarts[wrap] : -1;
     final interval = _interval;
     final space = _spaceAdvance;
-    final cache = _advances;
+    // A mixed paragraph may already contain scaled font sizes. Only the
+    // block style used for the tab interval always uses the ambient scaler.
+    final cache = ClusterAdvances.of(textScaler);
     var x = 0.0;
     // The text offset (one unit per inline box).
     var offset = 0;
@@ -495,7 +498,7 @@ class RenderTabStops extends RenderProxyBox {
         ? _dryBoxWidths(paragraph, constraints)
         : const <double>[];
     if (!identical(_source, source)) _corrections = {};
-    final adjusted = _adjust(source, boxes);
+    final adjusted = _adjust(source, boxes, paragraph.textScaler);
     if (!identical(paragraph.text, adjusted)) {
       invokeLayoutCallback<BoxConstraints>((_) {
         paragraph.text = adjusted;
@@ -504,7 +507,7 @@ class RenderTabStops extends RenderProxyBox {
     child.layout(constraints, parentUsesSize: true);
     if (_checks.isNotEmpty && _measureChecks(paragraph)) {
       _adjusted = null;
-      final corrected = _adjust(source, boxes);
+      final corrected = _adjust(source, boxes, paragraph.textScaler);
       invokeLayoutCallback<BoxConstraints>((_) {
         paragraph.text = corrected;
       });
@@ -520,7 +523,12 @@ class RenderTabStops extends RenderProxyBox {
         pass < 4 && !_sameOffsets(wraps, _adjustedWraps);
         pass++
       ) {
-        final rewrapped = _adjust(source, boxes, wrapStarts: wraps);
+        final rewrapped = _adjust(
+          source,
+          boxes,
+          paragraph.textScaler,
+          wrapStarts: wraps,
+        );
         invokeLayoutCallback<BoxConstraints>((_) {
           paragraph.text = rewrapped;
         });
@@ -542,7 +550,7 @@ class RenderTabStops extends RenderProxyBox {
     final boxes = paragraph.childCount > 0
         ? _dryBoxWidths(paragraph, constraints)
         : const <double>[];
-    final text = _adjust(source, boxes);
+    final text = _adjust(source, boxes, paragraph.textScaler);
     final dimensions = <PlaceholderDimensions>[];
     paragraph.visitChildren((object) {
       final child = object as RenderBox;

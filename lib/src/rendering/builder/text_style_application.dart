@@ -67,6 +67,9 @@ double emptyLineHeight(
   TextStyle baseStyle, {
   TextScaler textScaler = TextScaler.noScaling,
 }) {
+  if (containerStyle.resolvedFontSize <= 0) {
+    return containerStyle.lineHeightPx ?? 0;
+  }
   if ((containerStyle.lineHeightPx ?? containerStyle.lineHeight) == 0) {
     return 0;
   }
@@ -107,7 +110,7 @@ double fontDescent(
   HtmlStyle style, [
   TextScaler scaler = TextScaler.noScaling,
 ]) {
-  final base = _scaleFont(paragraphBaseStyle(style), scaler);
+  final base = scaleFont(paragraphBaseStyle(style), scaler);
   final known = _fontDescents[base];
   if (known != null) return known;
   final probe = TextPainter(
@@ -161,7 +164,7 @@ final Map<TextStyle, double> _ascentShares = {};
   TextStyle style, [
   TextScaler scaler = TextScaler.noScaling,
 ]) {
-  style = _scaleFont(style, scaler);
+  style = scaleFont(style, scaler);
   final known = _lineMetrics[style];
   if (known != null) return known;
   final probe = TextPainter(
@@ -180,14 +183,15 @@ final Map<TextStyle, double> _ascentShares = {};
 
 final Map<TextStyle, ({double ascent, double descent})> _lineMetrics = {};
 
-TextStyle _scaleFont(TextStyle style, TextScaler scaler) {
+/// Resolves a single explicit font size without changing inherited sizes.
+TextStyle scaleFont(TextStyle style, TextScaler scaler) {
   final size = style.fontSize;
   if (size == null || scaler == TextScaler.noScaling) return style;
   return style.copyWith(fontSize: scaler.scale(size));
 }
 
-/// Whether every run in [span] has the font metrics of [base] (so the
-/// paragraph needs no separate strut).
+/// Whether every run can share the line metrics of [base]. A change in
+/// weight alone preserves an explicit line height, but can affect 'normal'.
 bool hasUniformTextMetrics(
   InlineSpan span,
   TextStyle inherited,
@@ -198,8 +202,9 @@ bool hasUniformTextMetrics(
   if (style.fontSize != base.fontSize ||
       style.height != base.height ||
       style.fontFamily != base.fontFamily ||
-      (style.fontWeight ?? FontWeight.normal) !=
-          (base.fontWeight ?? FontWeight.normal) ||
+      (base.height == null &&
+          (style.fontWeight ?? FontWeight.normal) !=
+              (base.fontWeight ?? FontWeight.normal)) ||
       (style.fontStyle ?? FontStyle.normal) !=
           (base.fontStyle ?? FontStyle.normal) ||
       style.fontFamilyFallback?.join('\u0000') !=

@@ -22,17 +22,23 @@ typedef CssTableRowSpans = ({
 @immutable
 class CssTableGrid {
   /// Creates a placement result.
-  const CssTableGrid({required this.columns, required this.cells});
+  const CssTableGrid({
+    required this.columns,
+    required this.cells,
+    required this.slotCount,
+  });
 
   /// The number of columns of the grid.
   final int columns;
 
   /// Each cell's slot, in the order the cells were given (row by row).
   final List<CssTableSlot> cells;
+
+  /// Full rectangular grid or the cost of the spans if they overlap.
+  final int slotCount;
 }
 
-/// The most columns a table may have; a wider table is truncated at this
-/// many columns (browsers use 1000 for `colspan` and similar limits).
+/// The most columns a table may have before falling back to stacked rows.
 const int cssTableMaxColumns = 1000;
 
 /// The most grid slots (rows x columns) a table may cover before
@@ -46,9 +52,19 @@ const int cssTableMaxSlots = 1000000;
 /// row group end at the group end).
 ///
 /// Returns null when the grid would exceed [cssTableMaxColumns] columns or
-/// [cssTableMaxSlots] slots, so hostile markup cannot allocate an enormous
-/// grid.
-CssTableGrid? placeCssTableCells(List<CssTableRowSpans> rows) {
+/// the smaller of [maxSlots] and [cssTableMaxSlots] slots.
+CssTableGrid? placeCssTableCells(
+  List<CssTableRowSpans> rows, {
+  int maxSlots = cssTableMaxSlots,
+}) {
+  final limit = math.min(maxSlots, cssTableMaxSlots);
+  // Collapsed borders allocate a full rectangle, including empty slots.
+  // Even an empty row uses at least one column in the renderer.
+  if (rows.length > limit) return null;
+  final maxColumns = math.min(
+    cssTableMaxColumns,
+    limit ~/ math.max(1, rows.length),
+  );
   final occupiedUntil = <int>[];
   final cells = <CssTableSlot>[];
   var slots = 0;
@@ -68,10 +84,10 @@ CssTableGrid? placeCssTableCells(List<CssTableRowSpans> rows) {
       while (column < occupiedUntil.length && occupiedUntil[column] > row) {
         column++;
       }
+      if (width > maxColumns - column) return null;
+      // Overlapping cells can cover a slot more than once.
       slots += height * width;
-      if (column + width > cssTableMaxColumns || slots > cssTableMaxSlots) {
-        return null;
-      }
+      if (slots > limit) return null;
       while (occupiedUntil.length < column + width) {
         occupiedUntil.add(0);
       }
@@ -82,5 +98,9 @@ CssTableGrid? placeCssTableCells(List<CssTableRowSpans> rows) {
       column += width;
     }
   }
-  return CssTableGrid(columns: occupiedUntil.length, cells: cells);
+  return CssTableGrid(
+    columns: occupiedUntil.length,
+    cells: cells,
+    slotCount: math.max(slots, occupiedUntil.length * rows.length),
+  );
 }

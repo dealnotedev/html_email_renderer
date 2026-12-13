@@ -26,6 +26,8 @@ class ElementFacts {
     required this.hasLink,
     required this.hasPercentWidth,
     this.hasPositioned = false,
+    this.hasNegativeVerticalMargin = false,
+    this.quoteDepth = 0,
   });
 
   /// The facts of a `display:none` element.
@@ -80,8 +82,18 @@ class ElementFacts {
   /// floats, switch the build to float flows.
   final bool hasPositioned;
 
+  /// A box can overlap a chunk above or below it.
+  final bool hasNegativeVerticalMargin;
+
+  /// The longest visible chain of block quotes, including this element.
+  final int quoteDepth;
+
   /// Whether the subtree has text that is not collapsible white space.
   bool get hasVisibleText => textLength > 0;
+
+  /// Roughly a full line of running text in a desktop mail template.
+  /// Avoid treating a badge or a row of short labels as an article.
+  bool get hasProse => textLength >= 80;
 
   /// Whether building the subtree may read the available width (it holds a
   /// table, an image, a float or a percentage width). A subtree without any
@@ -155,11 +167,27 @@ class SubtreeFacts {
     _visits++;
   }
 
+  bool _negativeMargin(CssLength? length, HtmlStyle style) {
+    if (length == null || length.isAuto) return false;
+    if (length.hasPercentage) return length.value < 0;
+    if (!length.isCalc && length.value >= 0) return false;
+    final px = length.resolve(
+      fontSize: style.resolvedFontSize,
+      rootFontSize: session.rootStyle.resolvedFontSize,
+      fallback: 0,
+    );
+    return px != null && px < 0;
+  }
+
   ElementFacts _combine(dom.Element element, HtmlStyle style) {
     final tag = (element.localName ?? '').toLowerCase();
     var elementCount = 1;
     var textLength = 0;
     var hasBlockChild = false;
+    var hasNegativeVerticalMargin =
+        _negativeMargin(style.margin?.top, style) ||
+        _negativeMargin(style.margin?.bottom, style);
+    var quoteDepth = 0;
     var hasImage = tag == 'img';
     var hasTable = tag == 'table' || style.display == CssDisplay.table;
     var hasFormControl = _formControls.contains(tag);
@@ -194,6 +222,8 @@ class SubtreeFacts {
         elementCount += child.elementCount;
         textLength += child.textLength;
         hasBlockChild = hasBlockChild || child.blockLevel;
+        hasNegativeVerticalMargin =
+            hasNegativeVerticalMargin || child.hasNegativeVerticalMargin;
         hasImage = hasImage || child.hasImage;
         hasTable = hasTable || child.hasTable;
         hasFormControl = hasFormControl || child.hasFormControl;
@@ -201,6 +231,7 @@ class SubtreeFacts {
         hasLink = hasLink || child.hasLink;
         hasPercentWidth = hasPercentWidth || child.hasPercentWidth;
         hasPositioned = hasPositioned || child.hasPositioned;
+        if (child.quoteDepth > quoteDepth) quoteDepth = child.quoteDepth;
       }
     }
     final blockLevel =
@@ -220,6 +251,7 @@ class SubtreeFacts {
       textLength: textLength,
       blockLevel: blockLevel,
       hasBlockChild: hasBlockChild,
+      hasNegativeVerticalMargin: hasNegativeVerticalMargin,
       hasImage: hasImage,
       hasTable: hasTable,
       hasFormControl: hasFormControl,
@@ -227,6 +259,7 @@ class SubtreeFacts {
       hasLink: hasLink,
       hasPercentWidth: hasPercentWidth,
       hasPositioned: hasPositioned,
+      quoteDepth: tag == 'blockquote' ? quoteDepth + 1 : quoteDepth,
     );
   }
 

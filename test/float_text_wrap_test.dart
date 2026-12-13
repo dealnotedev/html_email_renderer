@@ -101,6 +101,26 @@ double _height(WidgetTester tester) =>
     tester.getSize(find.byType(HtmlEmailView)).height;
 
 void main() {
+  testWidgets(
+    'a whitespace-only inline beside a float leaves the first line free',
+    (tester) async {
+      await _pump(
+        tester,
+        '<table cellpadding="0" cellspacing="0" width="100%"><tr><td>'
+        '<img align="left" width="80" height="40">'
+        '<span> </span><div>Next</div>'
+        '</td></tr></table>',
+        width: 320,
+        config: const HtmlRenderConfig(
+          overflow: HtmlOverflowStrategy.fitToWidth,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(_word(tester, 'Next').dx, closeTo(80, .5));
+      expect(_word(tester, 'Next').dy, closeTo(0, .5));
+    },
+  );
+
   testWidgets('a float anchored in RTL text uses its visual line start', (
     tester,
   ) async {

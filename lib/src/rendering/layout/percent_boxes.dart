@@ -29,8 +29,8 @@ class PercentPadding extends SingleChildRenderObjectWidget {
 
   /// Whether the percentages resolve against the width of the nearest
   /// [CssContainingBlock] above the box instead of the box's own
-  /// constraints: the margins and padding of a flex item, which the flex
-  /// container lays out at the item's own width.
+  /// constraints. Flex items and boxes with mixed padding can have
+  /// narrower constraints than their containing block.
   final bool fromContainingBlock;
 
   /// Each side's padding as a fraction (0.1 for `10%`) of the width.
@@ -417,9 +417,8 @@ class PercentMathSides {
 }
 
 /// The containing block of the boxes inside it that resolve their
-/// percentages against it ([PercentPadding.fromContainingBlock]): a flex
-/// container's content box, whose width its items' margins and padding
-/// refer to although the container lays each item out at its own width.
+/// percentages against it ([PercentPadding.fromContainingBlock]). Captures
+/// the width before a flex layout or a box with fixed edges deflates it.
 class CssContainingBlock extends SingleChildRenderObjectWidget {
   /// Creates the containing block of [child].
   const CssContainingBlock({
@@ -888,6 +887,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
     required this.fontSize,
     required this.rootFontSize,
     this.extra = 0,
+    this.percentagePadding,
     this.shrinkWrap = false,
     this.alignment = Alignment.topLeft,
     this.overflowAlignment,
@@ -912,6 +912,10 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
   /// Px added to every resolved length (box-sizing and margins).
   final double extra;
 
+  /// Horizontal padding of a content box that depends on the available
+  /// width. Fixed edges are already included in [extra].
+  final PercentMathSides? percentagePadding;
+
   /// Whether `auto` is the content's width (an inline-block) rather than the
   /// containing block's; the box is then as wide as its child.
   final bool shrinkWrap;
@@ -931,6 +935,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
         fontSize: fontSize,
         rootFontSize: rootFontSize,
         extra: extra,
+        percentagePadding: percentagePadding,
         shrinkWrap: shrinkWrap,
         alignment: alignment,
         overflowAlignment: overflowAlignment,
@@ -948,6 +953,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
       ..fontSize = fontSize
       ..rootFontSize = rootFontSize
       ..extra = extra
+      ..percentagePadding = percentagePadding
       ..shrinkWrap = shrinkWrap
       ..alignment = alignment
       ..overflowAlignment = overflowAlignment;
@@ -966,7 +972,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
 
 /// The render object behind [CssWidthBox].
 class RenderCssWidthBox extends RenderAligningShiftedBox
-    implements HtmlInkOverflow {
+    with HtmlBlockOverflow {
   /// Creates the render object; see [CssWidthBox].
   RenderCssWidthBox({
     this._width,
@@ -975,6 +981,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
     required this._fontSize,
     required this._rootFontSize,
     this._extra = 0,
+    this._percentagePadding,
     this._shrinkWrap = false,
     this._overflowAlignment,
     super.alignment = Alignment.topLeft,
@@ -987,9 +994,9 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   double _fontSize;
   double _rootFontSize;
   double _extra;
+  PercentMathSides? _percentagePadding;
   bool _shrinkWrap;
   Alignment? _overflowAlignment;
-  RenderHtmlInkOverflowScope? _inkScope;
 
   @override
   Rect? get inkOverflowRect {
@@ -1059,6 +1066,13 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
     markNeedsLayout();
   }
 
+  /// See [CssWidthBox.percentagePadding].
+  set percentagePadding(PercentMathSides? value) {
+    if (value == _percentagePadding) return;
+    _percentagePadding = value;
+    markNeedsLayout();
+  }
+
   /// [length] against a containing block [base] px wide, or null for
   /// `auto`/`none` and for percentages of an unbounded block.
   double? _resolve(CssLength? length, double base) {
@@ -1069,7 +1083,10 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
       percentBase: base.isFinite ? base : null,
     );
     if (value == null || !value.isFinite) return null;
-    return math.max(0.0, value) + _extra;
+    final width = math.max(0.0, value) + _extra;
+    final padding = _percentagePadding?.resolve(base);
+    if (padding == null) return width;
+    return width + math.max(0.0, padding.left) + math.max(0.0, padding.right);
   }
 
   /// The used width in a containing block [base] px wide (infinite when
@@ -1107,8 +1124,14 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   }
 
   @override
-  double computeMinIntrinsicWidth(double height) =>
-      usedWidth(double.infinity) ?? child?.getMinIntrinsicWidth(height) ?? 0;
+  double computeMinIntrinsicWidth(double height) {
+    final width = usedWidth(double.infinity);
+    if (width == null) return child?.getMinIntrinsicWidth(height) ?? 0;
+    // A definite width capped by a percentage can shrink with the parent.
+    // Resolve its minimum with no space, retaining fixed insets and min-width.
+    if (_maxWidth?.hasPercentage == true) return usedWidth(0) ?? width;
+    return width;
+  }
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
@@ -1178,42 +1201,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
         child.size,
       );
     }
-    if (inkOverflowRect != null) {
-      // An ancestor can be narrower than the painted child (even zero).
-      // The document scope can reach it across that ancestor's bounds.
-      final scope = _inkScope ??= RenderHtmlInkOverflowScope.of(this);
-      scope?.registerBlockOverflow(this);
-    } else {
-      _inkScope?.unregister(this);
-      _inkScope = null;
-    }
-  }
-
-  @override
-  void detach() {
-    _inkScope?.unregister(this);
-    _inkScope = null;
-    super.detach();
-  }
-
-  @override
-  Rect get paintBounds {
-    final bounds = super.paintBounds;
-    final overflow = inkOverflowRect;
-    return overflow == null ? bounds : bounds.expandToInclude(overflow);
-  }
-
-  @override
-  bool hitTest(BoxHitTestResult result, {required Offset position}) {
-    if (size.contains(position)) {
-      return super.hitTest(result, position: position);
-    }
-    if (inkOverflowRect?.contains(position) == true &&
-        hitTestChildren(result, position: position)) {
-      result.add(BoxHitTestEntry(this, position));
-      return true;
-    }
-    return false;
+    updateBlockOverflow();
   }
 
   @override

@@ -117,10 +117,25 @@ class TableHandler extends HtmlElementHandler {
     final tables = _tables(context);
     switch (style.display) {
       case CssDisplay.inlineBlock:
-        return tables.session.inline.buildInlineBlock(element, padded);
+        return tables.session.inline.buildInlineBlock(
+          element,
+          padded,
+          wrapBox: tables.responsiveCellLink(element, padded),
+        );
       case CssDisplay.inline:
         return tables.session.inline.buildInlineElement(element, context);
-      case CssDisplay.block || CssDisplay.listItem || CssDisplay.flex:
+      case CssDisplay.block:
+        final session = tables.session;
+        final wrap = tables.responsiveCellLink(element, padded);
+        if (wrap == null) return session.walk.buildGeneric(element, padded);
+        final results = session.withLinkHitArea(
+          () => session.walk.buildGeneric(element, padded),
+        );
+        return [
+          for (final result in results)
+            if (result is BlockResult) result.mapBox(wrap) else result,
+        ];
+      case CssDisplay.listItem || CssDisplay.flex:
         return tables.session.walk.buildGeneric(element, padded);
       default:
         if (!nestingAvailable) return [_buildFlattened(element, context, 'td')];

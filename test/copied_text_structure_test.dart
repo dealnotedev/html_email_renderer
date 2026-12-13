@@ -4,7 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Future<String?> _copyAll(WidgetTester tester, String html) async {
+Future<String?> _copyAll(
+  WidgetTester tester,
+  String html, {
+  HtmlRenderConfig config = const HtmlRenderConfig(),
+}) async {
   String? clipboard;
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -21,7 +25,10 @@ Future<String?> _copyAll(WidgetTester tester, String html) async {
     MaterialApp(
       home: Align(
         alignment: Alignment.topLeft,
-        child: SizedBox(width: 600, child: HtmlEmailView(html: html)),
+        child: SizedBox(
+          width: 600,
+          child: HtmlEmailView(html: html, config: config),
+        ),
       ),
     ),
   );
@@ -39,6 +46,22 @@ Future<String?> _copyAll(WidgetTester tester, String html) async {
 
 void main() {
   group('copied text keeps the structure of the message', () {
+    testWidgets('wrapping an order ID keeps every digit together on copy', (
+      tester,
+    ) async {
+      final text = await _copyAll(
+        tester,
+        '<table style="width:180px;table-layout:fixed"><tr>'
+        '<td nowrap width="100%">MB-2048-7163</td><td>Pay</td>'
+        '</tr></table>',
+        config: const HtmlRenderConfig(
+          overflow: HtmlOverflowStrategy.fitToWidth,
+        ),
+      );
+      expect(text, contains('MB-2048-7163'));
+      expect(text, isNot(contains('\u200b')));
+    });
+
     testWidgets('paragraphs are separated by a blank line', (tester) async {
       // Chrome copies "One\n\nTwo" for two <p> (their margins).
       expect(await _copyAll(tester, '<p>One</p><p>Two</p>'), 'One\n\nTwo');
@@ -49,6 +72,19 @@ void main() {
       expect(
         await _copyAll(tester, '<div>A</div><div>B<br>C</div>'),
         'A\nB\nC',
+      );
+    });
+
+    testWidgets('indented markup adds no spaces around signature breaks', (
+      tester,
+    ) async {
+      expect(
+        await _copyAll(
+          tester,
+          '<div>Thanks <br>-- <br><b>Alex </b>\n<br>  Team<br>'
+          '<span style="white-space:pre-wrap">Room  </span><br>West</div>',
+        ),
+        'Thanks\n-- \nAlex\nTeam\nRoom  \nWest',
       );
     });
 
@@ -151,6 +187,7 @@ void main() {
     for (final (name, style) in [
       ('display:none', 'display:none'),
       ('max-height:0', 'max-height:0;overflow:hidden'),
+      ('max-block-size:0', 'max-block-size:0;overflow:hidden'),
       ('opacity:0', 'opacity:0'),
       ('font-size:0', 'font-size:0;line-height:0'),
       ('mso-hide:all with display:none', 'display:none;mso-hide:all'),

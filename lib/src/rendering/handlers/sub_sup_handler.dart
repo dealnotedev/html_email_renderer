@@ -20,7 +20,7 @@ import '../layout/inline_vertical_align.dart';
 /// The shift needs a [WidgetSpan] per element. Nested ones count against
 /// `HtmlRenderConfig.maxBoxNesting`; past it they stay plain smaller text, so
 /// pathological nesting cannot overflow the stack. Their font size compounds
-/// (0.75x per level) but the style resolver keeps it at 1 logical px or more,
+/// (divided by 1.2 per level) but the style resolver keeps it at 1 logical px or more,
 /// which text layout needs.
 class SubSupHandler extends HtmlElementHandler {
   const SubSupHandler();

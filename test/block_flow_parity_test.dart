@@ -257,6 +257,40 @@ void main() {
         expect(_rect(tester, 'Bravo').topLeft, const Offset(0, 20));
       }
     });
+
+    testWidgets('a repeated pattern fits up to 100 tracks with line names', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        '<div style="display:grid;grid-template-columns:'
+        'repeat(50,[start] minmax(0,1fr) 2px [end])">'
+        '<div>A</div><div>B</div><div>C</div></div>',
+      );
+      expect(_rect(tester, 'B').topLeft, const Offset(6, 0));
+      expect(_rect(tester, 'C').topLeft, const Offset(8, 0));
+    });
+
+    for (final tracks in [
+      'repeat(2,repeat(2,1fr))',
+      'minmax(0,minmax(0,1fr)) 1fr',
+      'minmax(repeat(2,1fr),auto) 1fr',
+      'repeat(2,[line]) 1fr 1fr',
+      'repeat(2.5,1fr)',
+      '1fr repeat(50,1fr 1fr)',
+    ]) {
+      testWidgets('unsupported grid $tracks keeps both rows readable', (
+        tester,
+      ) async {
+        await _pump(
+          tester,
+          '<div style="display:grid;grid-template-columns:$tracks">'
+          '<div>Alpha</div><div>Bravo</div></div>',
+        );
+        expect(_rect(tester, 'Alpha').topLeft, Offset.zero);
+        expect(_rect(tester, 'Bravo').topLeft, const Offset(0, 20));
+      });
+    }
   });
 
   group('floats between blocks', () {

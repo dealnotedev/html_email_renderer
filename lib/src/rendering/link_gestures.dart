@@ -413,6 +413,7 @@ class HtmlLinkGroupSpan extends WrappingTextSpan {
 
   /// A copy with the given fields replaced (see `copyTextSpan`).
   HtmlLinkGroupSpan copy({
+    TextStyle? style,
     String? text,
     List<InlineSpan>? children,
     GestureRecognizer? recognizer,
@@ -423,7 +424,7 @@ class HtmlLinkGroupSpan extends WrappingTextSpan {
     label: label,
     text: text ?? this.text,
     children: children ?? this.children,
-    style: style,
+    style: style ?? this.style,
     recognizer: recognizer ?? this.recognizer,
     mouseCursor: cursor ?? mouseCursor,
     onEnter: onEnter,

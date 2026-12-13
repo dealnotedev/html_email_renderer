@@ -6,6 +6,7 @@
 // column width Chrome computes for the equivalent markup (cell padding 0,
 // border-spacing 0 unless stated).
 
+import 'dart:collection';
 import 'dart:ui' show Color;
 
 import 'package:html_email_renderer/src/rendering/layout/css_table/collapsed_borders.dart';
@@ -13,6 +14,18 @@ import 'package:html_email_renderer/src/rendering/layout/css_table/column_widths
 import 'package:html_email_renderer/src/rendering/layout/css_table/row_heights.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/table_grid.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _Bands extends UnmodifiableListView<CssCollapsedBand> {
+  _Bands(super.source);
+
+  int reads = 0;
+
+  @override
+  CssCollapsedBand operator [](int index) {
+    reads++;
+    return super[index];
+  }
+}
 
 List<CssTableColumnMeasure> _columns(
   List<({double min, double max})> cells, {
@@ -419,6 +432,27 @@ void main() {
         isNull,
       );
     });
+
+    test('a sparse grid counts empty slots toward the rectangular limit', () {
+      const height = cssTableMaxSlots ~/ cssTableMaxColumns;
+      final rows =
+          List<CssTableRowSpans>.filled(height, (
+              groupEnd: height,
+              cells: const [],
+            ))
+            ..last = (
+              groupEnd: height,
+              cells: [(rows: 1, columns: cssTableMaxColumns)],
+            );
+      expect(placeCssTableCells(rows)?.columns, cssTableMaxColumns);
+      expect(
+        placeCssTableCells([
+          ...rows,
+          (groupEnd: height + 1, cells: [(rows: 1, columns: 1)]),
+        ]),
+        isNull,
+      );
+    });
   });
 
   group('row heights', () {
@@ -661,6 +695,36 @@ void main() {
       expect(grid.horizontal(1, 1)?.origin, CssBorderOrigin.row);
       expect(grid.vertical(0, 0)?.origin, CssBorderOrigin.row);
       expect(grid.vertical(0, 1), isNull);
+    });
+
+    test('group borders resolve ties without rescanning groups per edge', () {
+      const a = CssCollapsedBorder(width: 2, color: red);
+      const b = CssCollapsedBorder(width: 2, color: blue);
+      const hidden = CssCollapsedBorder(width: 0, color: red, style: 'hidden');
+      final rows = _Bands(const [
+        (start: 0, end: 2, sides: CssCollapsedSides(bottom: a, left: a)),
+        (start: 2, end: 3, sides: CssCollapsedSides(top: b, right: hidden)),
+      ]);
+      final columns = _Bands(const [
+        (start: 0, end: 1, sides: CssCollapsedSides(right: b)),
+        (start: 1, end: 3, sides: CssCollapsedSides(left: a, top: b)),
+      ]);
+      final grid = resolveCssCollapsedBorders(
+        rows: 3,
+        columns: 3,
+        cells: const [],
+        rowGroups: rows,
+        columnGroups: columns,
+        table: const CssCollapsedSides(right: a),
+      );
+      expect(grid.horizontal(2, 1), a.withOrigin(CssBorderOrigin.rowGroup));
+      expect(grid.vertical(1, 1), b.withOrigin(CssBorderOrigin.columnGroup));
+      expect(grid.horizontal(1, 1), isNull);
+      expect(grid.vertical(1, 0)?.color, red);
+      expect(grid.vertical(2, 3), isNull);
+      expect(grid.horizontal(0, 2)?.color, blue);
+      expect(rows.reads, lessThanOrEqualTo(2 * rows.length));
+      expect(columns.reads, lessThanOrEqualTo(2 * columns.length));
     });
 
     test('no border inside a spanning cell', () {

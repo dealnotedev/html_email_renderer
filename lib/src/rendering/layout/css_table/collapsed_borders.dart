@@ -178,6 +178,41 @@ typedef CssCollapsedCell = ({
 /// A band of rows or columns (a row group or column group) and its border.
 typedef CssCollapsedBand = ({int start, int end, CssCollapsedSides sides});
 
+/// Index the two ends of each group and its sides along the table perimeter.
+/// Row groups partition the rows and column groups partition the columns,
+/// so indexing all their sides takes one pass over each axis.
+class _GroupBorders {
+  _GroupBorders(
+    List<CssCollapsedBand> groups,
+    int size,
+    CssBorderOrigin origin,
+  ) {
+    final rows = origin == CssBorderOrigin.rowGroup;
+    for (final group in groups) {
+      final sides = group.sides.withOrigin(origin);
+      final start = rows ? sides.top : sides.left;
+      final end = rows ? sides.bottom : sides.right;
+      if (start != null) (starts[group.start] ??= []).add(start);
+      if (end != null) (ends[group.end] ??= []).add(end);
+      final first = rows ? sides.left : sides.top;
+      final last = rows ? sides.right : sides.bottom;
+      if (first == null && last == null) continue;
+      final outer = _outer ??= List.filled(size, null);
+      final band = [sides];
+      for (var i = math.max(0, group.start); i < group.end && i < size; i++) {
+        final previous = outer[i];
+        outer[i] = previous == null ? band : [...previous, sides];
+      }
+    }
+  }
+
+  final starts = <int, List<CssCollapsedBorder>>{};
+  final ends = <int, List<CssCollapsedBorder>>{};
+  List<List<CssCollapsedSides>?>? _outer;
+
+  List<CssCollapsedSides> outer(int i) => _outer?[i] ?? const [];
+}
+
 /// The border drawn on every edge of a grid with [rows] rows and [columns]
 /// columns (in visual order, left to right).
 @immutable
@@ -334,12 +369,22 @@ CssCollapsedBorderGrid resolveCssCollapsedBorders({
       ? columnBorders[c]?.withOrigin(CssBorderOrigin.column)
       : null;
   final tableSides = table.withOrigin(CssBorderOrigin.table);
+  final rowBands = _GroupBorders(rowGroups, rows, CssBorderOrigin.rowGroup);
+  final columnBands = _GroupBorders(
+    columnGroups,
+    columns,
+    CssBorderOrigin.columnGroup,
+  );
 
   final horizontal = List<CssCollapsedBorder?>.filled(
     (rows + 1) * columns,
     null,
   );
   for (var r = 0; r <= rows; r++) {
+    final bottom = rowSides(r - 1)?.bottom;
+    final top = rowSides(r)?.top;
+    final groupEnds = rowBands.ends[r];
+    final groupStarts = rowBands.starts[r];
     for (var c = 0; c < columns; c++) {
       final above = at(r - 1, c);
       final below = at(r, c);
@@ -348,26 +393,18 @@ CssCollapsedBorderGrid resolveCssCollapsedBorders({
         if (above >= 0)
           cells[above].sides.withOrigin(CssBorderOrigin.cell).bottom,
         if (below >= 0) cells[below].sides.withOrigin(CssBorderOrigin.cell).top,
-        rowSides(r - 1)?.bottom,
-        rowSides(r)?.top,
-        for (final group in rowGroups)
-          if (group.end == r)
-            group.sides.withOrigin(CssBorderOrigin.rowGroup).bottom,
-        for (final group in rowGroups)
-          if (group.start == r)
-            group.sides.withOrigin(CssBorderOrigin.rowGroup).top,
+        bottom,
+        top,
+        ...?groupEnds,
+        ...?groupStarts,
         if (r == 0) ...[
           columnSides(c)?.top,
-          for (final group in columnGroups)
-            if (c >= group.start && c < group.end)
-              group.sides.withOrigin(CssBorderOrigin.columnGroup).top,
+          for (final sides in columnBands.outer(c)) sides.top,
           tableSides.top,
         ],
         if (r == rows) ...[
           columnSides(c)?.bottom,
-          for (final group in columnGroups)
-            if (c >= group.start && c < group.end)
-              group.sides.withOrigin(CssBorderOrigin.columnGroup).bottom,
+          for (final sides in columnBands.outer(c)) sides.bottom,
           tableSides.bottom,
         ],
       ];
@@ -376,8 +413,12 @@ CssCollapsedBorderGrid resolveCssCollapsedBorders({
   }
 
   final vertical = List<CssCollapsedBorder?>.filled(rows * (columns + 1), null);
-  for (var r = 0; r < rows; r++) {
-    for (var c = 0; c <= columns; c++) {
+  for (var c = 0; c <= columns; c++) {
+    final rightEdge = columnSides(c - 1)?.right;
+    final leftEdge = columnSides(c)?.left;
+    final groupEnds = columnBands.ends[c];
+    final groupStarts = columnBands.starts[c];
+    for (var r = 0; r < rows; r++) {
       final left = at(r, c - 1);
       final right = at(r, c);
       if (left >= 0 && left == right) continue;
@@ -391,20 +432,14 @@ CssCollapsedBorderGrid resolveCssCollapsedBorders({
         if (rtl) ...[rightSide, leftSide] else ...[leftSide, rightSide],
         if (c == 0) rowSides(r)?.left,
         if (c == columns) rowSides(r)?.right,
-        for (final group in rowGroups)
-          if (r >= group.start && r < group.end) ...[
-            if (c == 0) group.sides.withOrigin(CssBorderOrigin.rowGroup).left,
-            if (c == columns)
-              group.sides.withOrigin(CssBorderOrigin.rowGroup).right,
-          ],
-        columnSides(c - 1)?.right,
-        columnSides(c)?.left,
-        for (final group in columnGroups)
-          if (group.end == c)
-            group.sides.withOrigin(CssBorderOrigin.columnGroup).right,
-        for (final group in columnGroups)
-          if (group.start == c)
-            group.sides.withOrigin(CssBorderOrigin.columnGroup).left,
+        if (c == 0)
+          for (final sides in rowBands.outer(r)) sides.left,
+        if (c == columns)
+          for (final sides in rowBands.outer(r)) sides.right,
+        rightEdge,
+        leftEdge,
+        ...?groupEnds,
+        ...?groupStarts,
         if (c == 0) tableSides.left,
         if (c == columns) tableSides.right,
       ];

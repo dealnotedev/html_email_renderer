@@ -13,6 +13,55 @@ abstract interface class HtmlInkOverflow implements RenderBox {
   Rect? get inkOverflowRect;
 }
 
+/// Keeps fixed blocks and table grids reachable when painted outside
+/// a narrower containing block. A clip between the box and the document
+/// still prevents the extra hit testing.
+@internal
+mixin HtmlBlockOverflow on RenderBox implements HtmlInkOverflow {
+  RenderHtmlInkOverflowScope? _inkScope;
+
+  /// Update the scope after setting the size and child offsets in layout.
+  @protected
+  void updateBlockOverflow() {
+    if (inkOverflowRect != null) {
+      // An ancestor can be narrower than the painted child (even zero).
+      // The document scope can reach it across that ancestor's bounds.
+      final scope = _inkScope ??= RenderHtmlInkOverflowScope.of(this);
+      scope?.registerBlockOverflow(this);
+    } else {
+      _inkScope?.unregister(this);
+      _inkScope = null;
+    }
+  }
+
+  @override
+  void detach() {
+    _inkScope?.unregister(this);
+    _inkScope = null;
+    super.detach();
+  }
+
+  @override
+  Rect get paintBounds {
+    final bounds = super.paintBounds;
+    final overflow = inkOverflowRect;
+    return overflow == null ? bounds : bounds.expandToInclude(overflow);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (size.contains(position)) {
+      return super.hitTest(result, position: position);
+    }
+    if (inkOverflowRect?.contains(position) == true &&
+        hitTestChildren(result, position: position)) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
+    }
+    return false;
+  }
+}
+
 /// The ink overflow of the message's inline boxes (links and padded spans)
 /// at the view's top and bottom edges. Internal: the outermost widget of
 /// `HtmlEmailView` when it neither scrolls horizontally nor zooms.

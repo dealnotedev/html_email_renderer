@@ -56,6 +56,30 @@ const _invoice =
     '<tr><td>Qty</td><td>Description of the item</td><td>Price</td></tr>';
 
 void main() {
+  testWidgets('over-budget tables keep captions and cells in reading order', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      '<table style="border-collapse:collapse"><caption>Summary</caption>'
+      '<tr><td colspan="1000">First</td><td>Second</td></tr>'
+      '<tr><td>Last</td></tr></table>',
+    );
+    expect(find.byType(CssTable), findsNothing);
+    expect(
+      _rect(tester, 'Summary').bottom,
+      lessThanOrEqualTo(_rect(tester, 'First').top),
+    );
+    expect(
+      _rect(tester, 'First').bottom,
+      lessThanOrEqualTo(_rect(tester, 'Second').top),
+    );
+    expect(
+      _rect(tester, 'Second').bottom,
+      lessThanOrEqualTo(_rect(tester, 'Last').top),
+    );
+  });
+
   group('column widths', () {
     testWidgets('auto columns share spare width by max-content', (
       tester,

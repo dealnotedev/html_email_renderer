@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show Size;
+import 'package:flutter/painting.dart' show EdgeInsets, Size;
 
 import '../config/html_color_transform.dart';
 import '../config/html_image_report.dart';
@@ -102,8 +102,10 @@ class HtmlRenderReport {
     this.contentSize,
     this.layoutWidth,
     this.fitScale = 1,
+    this.fitOverflow = EdgeInsets.zero,
     this.naturalWidth,
     this.limitsApplied = const {},
+    this.tableGridSlotsUsed = 0,
     this.limitException,
     this.error,
     this.unsupportedFeatures = const [],
@@ -111,6 +113,7 @@ class HtmlRenderReport {
     this.colorDecision,
     this.images,
     this.chunkCount,
+    this.failedChunkIndices = const {},
     this.singleChunkReason,
     this.timings = const HtmlRenderTimings(),
   });
@@ -131,6 +134,12 @@ class HtmlRenderReport {
   /// message fits, and under the other strategies).
   final double fitScale;
 
+  /// Horizontal overflow left after `HtmlOverflowStrategy.fitToWidth`
+  /// scales the message, in logical pixels before zoom. The left and right
+  /// values refer to the document's original alignment. Their sum is the
+  /// distance the reader can pan. Zero for other overflow strategies.
+  final EdgeInsets fitOverflow;
+
   /// The width the content needs, under `HtmlOverflowStrategy.fitToWidth`
   /// and `HtmlOverflowStrategy.horizontalScroll`; null under
   /// `HtmlOverflowStrategy.clip` and `HtmlOverflowStrategy.scrollableBlocks`
@@ -141,9 +150,15 @@ class HtmlRenderReport {
   /// [HtmlContentLimit.domDepth] (nesting flattened while parsing),
   /// [HtmlContentLimit.selectorBudget] (rendered with the rules matched so
   /// far, or without author CSS), [HtmlContentLimit.boxNesting] (boxes
-  /// rendered flat) and [HtmlContentLimit.layoutNesting] (containers
-  /// rendered as block flow).
+  /// rendered flat), [HtmlContentLimit.layoutNesting] (containers
+  /// rendered as block flow) and [HtmlContentLimit.tableGridSlots]
+  /// (table rows stacked to stay within the grid limits).
   final Set<HtmlContentLimit> limitsApplied;
+
+  /// Slots charged to table grids in this build. A sliver counts tables
+  /// as it builds their chunks, including chunks built ahead of scrolling.
+  /// Tables shown as stacked rows do not consume slots.
+  final int tableGridSlotsUsed;
 
   /// The parse-limit rejection, or the selector-budget exception.
   final HtmlContentLimitException? limitException;
@@ -151,8 +166,9 @@ class HtmlRenderReport {
   /// The exception that made the message fail.
   final Object? error;
 
-  /// What the renderer ignores in the message's stylesheet and which
-  /// elements the sanitizer removed (`HtmlDocumentFacts.unsupportedFeatures`).
+  /// Ignored stylesheet features and removed elements from
+  /// `HtmlDocumentFacts.unsupportedFeatures`, plus ignored declarations in
+  /// the sanitized body's `style` attributes, including offscreen chunks.
   final List<HtmlUnsupportedFeature> unsupportedFeatures;
 
   /// The number of nodes of the parsed message (0 when it was not parsed).
@@ -175,6 +191,16 @@ class HtmlRenderReport {
   /// or when rendering failed.
   final int? chunkCount;
 
+  /// Zero-based indices of chunks that needed a fallback in this sliver
+  /// layout. The set grows as more chunks are visited. A fresh plan starts
+  /// with an empty set. Indices are local to the plan.
+  final Set<int> failedChunkIndices;
+
+  /// Whether some chunks needed a fallback while the rest of the message
+  /// rendered. [outcome] remains [HtmlRenderOutcome.rendered] in this case.
+  /// Unvisited chunks and [limitsApplied] alone do not imply a failure.
+  bool get isPartial => failedChunkIndices.isNotEmpty;
+
   /// Why a rendered sliver uses one chunk. Null for a split or box view.
   final HtmlSingleChunkReason? singleChunkReason;
 
@@ -188,8 +214,10 @@ class HtmlRenderReport {
       other.contentSize == contentSize &&
       other.layoutWidth == layoutWidth &&
       other.fitScale == fitScale &&
+      other.fitOverflow == fitOverflow &&
       other.naturalWidth == naturalWidth &&
       setEquals(other.limitsApplied, limitsApplied) &&
+      other.tableGridSlotsUsed == tableGridSlotsUsed &&
       other.limitException == limitException &&
       other.error == error &&
       listEquals(other.unsupportedFeatures, unsupportedFeatures) &&
@@ -197,6 +225,7 @@ class HtmlRenderReport {
       other.colorDecision == colorDecision &&
       other.images == images &&
       other.chunkCount == chunkCount &&
+      setEquals(other.failedChunkIndices, failedChunkIndices) &&
       other.singleChunkReason == singleChunkReason &&
       other.timings == timings;
 
@@ -206,8 +235,10 @@ class HtmlRenderReport {
     contentSize,
     layoutWidth,
     fitScale,
+    fitOverflow,
     naturalWidth,
     Object.hashAllUnordered(limitsApplied),
+    tableGridSlotsUsed,
     limitException,
     error,
     Object.hashAll(unsupportedFeatures),
@@ -215,6 +246,7 @@ class HtmlRenderReport {
     colorDecision,
     images,
     chunkCount,
+    Object.hashAllUnordered(failedChunkIndices),
     singleChunkReason,
     timings,
   );
@@ -225,11 +257,14 @@ class HtmlRenderReport {
       '${contentSize == null ? '' : ', size: ${contentSize!.width.toStringAsFixed(1)}×${contentSize!.height.toStringAsFixed(1)}'}'
       '${layoutWidth == null ? '' : ', width: $layoutWidth'}'
       '${fitScale == 1 ? '' : ', scale: ${fitScale.toStringAsFixed(3)}'}'
+      '${fitOverflow == EdgeInsets.zero ? '' : ', fit overflow: $fitOverflow'}'
       '${naturalWidth == null ? '' : ', natural width: $naturalWidth'}'
       '${limitsApplied.isEmpty ? '' : ', limits: ${limitsApplied.map((l) => l.name).join('+')}'}'
+      '${tableGridSlotsUsed == 0 ? '' : ', table slots: $tableGridSlotsUsed'}'
       '${error == null ? '' : ', error: ${error.runtimeType}'}'
       ', nodes: $nodeCount'
       '${chunkCount == null ? '' : ', chunks: $chunkCount'}'
+      '${isPartial ? ', failed chunks: ${failedChunkIndices.length}' : ''}'
       '${singleChunkReason == null ? '' : ' (${singleChunkReason!.name})'}'
       '${images == null ? '' : ', $images'}'
       ', $timings)';

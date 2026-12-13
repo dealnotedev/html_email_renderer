@@ -107,6 +107,51 @@ void main() {
     _hovers.clear();
   });
 
+  for (final layout in ['auto', 'fixed']) {
+    testWidgets('mobile table links in a zero-width float ($layout)', (
+      tester,
+    ) async {
+      String html(String overflow) =>
+          '''
+        <style>
+          @media (max-width: 480px) {
+            .mobile { display:block !important; overflow:$overflow !important; }
+          }
+        </style>
+        <div style="display:flow-root">
+          <div class="mobile" style="display:none;float:left;width:0;overflow:hidden">
+            <table width="320" cellspacing="0" cellpadding="0" style="table-layout:$layout"><tr>
+              <td width="160"><a href="https://example.test/a">First</a></td>
+              <td width="160"><a href="https://example.test/b">Next</a></td>
+            </tr></table>
+          </div>
+        </div>
+        <div>Footer</div>
+      ''';
+      await _pump(
+        tester,
+        html('visible'),
+        overflow: HtmlOverflowStrategy.fitToWidth,
+      );
+      final first = _glyphs(tester, 'First');
+      final next = _glyphs(tester, 'Next');
+      expect(first.right, lessThanOrEqualTo(next.left));
+      expect(next.left, closeTo(160, .5));
+      expect(_glyphs(tester, 'Footer').top, lessThan(40));
+      expect(
+        await _tapAt(tester, next.center.dx, next.center.dy),
+        'https://example.test/b',
+      );
+
+      await _pump(
+        tester,
+        html('hidden'),
+        overflow: HtmlOverflowStrategy.fitToWidth,
+      );
+      expect(await _tapAt(tester, next.center.dx, next.center.dy), isNull);
+    });
+  }
+
   for (final (mode, overflow, zoom) in [
     ('clip', HtmlOverflowStrategy.clip, null),
     ('fit to width', HtmlOverflowStrategy.fitToWidth, null),

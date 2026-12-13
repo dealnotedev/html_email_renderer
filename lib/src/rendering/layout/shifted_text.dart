@@ -164,6 +164,39 @@ bool hasShiftedText(InlineSpan span) {
   return found;
 }
 
+/// A range painted by the overlay, in the paragraph's UTF-16 offsets.
+typedef ShiftedTextRange = ({int start, int end, Offset offset});
+
+/// Collect paint translations once when indexing the paragraph for search.
+/// The paragraph still lays these runs out at their original positions.
+List<ShiftedTextRange> shiftedTextRanges(InlineSpan text) {
+  List<ShiftedTextRange>? ranges;
+  var at = 0;
+  void visit(InlineSpan span, Offset inherited) {
+    if (span is! TextSpan) {
+      if (span is PlaceholderSpan) at++;
+      return;
+    }
+    final offset = _markerOf(span.style)?.translation ?? inherited;
+    final end = at + (span.text?.length ?? 0);
+    if (offset != Offset.zero && end > at) {
+      final list = ranges ??= [];
+      final last = list.lastOrNull;
+      final start = last != null && last.end == at && last.offset == offset
+          ? list.removeLast().start
+          : at;
+      list.add((start: start, end: end, offset: offset));
+    }
+    at = end;
+    for (final child in span.children ?? const <InlineSpan>[]) {
+      visit(child, offset);
+    }
+  }
+
+  visit(text, Offset.zero);
+  return ranges ?? const [];
+}
+
 /// The colour [style] gives its text as the paragraph would draw it
 /// without [hideShiftedText]: for text it made invisible, the original
 /// colour, not the transparent one it lays out with. Null when [style]

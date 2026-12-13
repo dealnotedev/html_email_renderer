@@ -10,7 +10,7 @@ import '../element_handler.dart';
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../text_wrapping.dart';
-import '../builder/inline_flow.dart' show InlineWrap;
+import '../builder/inline_flow.dart' show InlineActionResult, InlineWrap;
 import '../html_render_context.dart';
 import '../layout/percent_boxes.dart';
 import '../fragment_targets.dart';
@@ -106,9 +106,44 @@ class AnchorHandler extends HtmlElementHandler {
     final hasInlineBoxStyling = _linkNeedsInlineBox(context.style);
     final plainInlineBlockText =
         isInlineBlock && !hasInlineBoxStyling && _isPlainInlineText(children);
-    // A percent width (e.g. width:100%) makes an inline-block button fill its
-    // container; otherwise inline-block sizes to its content.
-    final fillsWidth = context.style.width?.unit == CssLengthUnit.percent;
+    final width = context.style.width;
+    final percent = width != null && width.unit == CssLengthUnit.percent;
+    final cap = context.style.maxWidth;
+    final capped =
+        cap != null &&
+        !cap.isAuto &&
+        (cap.unit != CssLengthUnit.percent || cap.value < 100);
+    // Reserve only the button's share of the line. A full-width outer
+    // placeholder would force the second button onto its own row.
+    if (isInlineBlock &&
+        percent &&
+        session.canNestBox &&
+        (width.value < 100 || capped)) {
+      final style =
+          cap != null &&
+              cap.unit == CssLengthUnit.percent &&
+              cap.value < width.value
+          ? context.style.merge(HtmlStyle(width: cap))
+          : context.style;
+      if (!identical(style, context.style)) {
+        session.noteStyleElement(style, element);
+      }
+      var box = session.boxes.decorateBox(
+        context.builder.flow(children, context.style),
+        style,
+        inline: true,
+        percentagePlaceholder: true,
+      );
+      if (link != null) {
+        box = HtmlLinkBox(target: link, ownBox: true, child: box);
+      }
+      return [
+        InlineActionResult(
+          box,
+          session.inline.inlineBlockOf(box, element, context.style),
+        ),
+      ];
+    }
     final wrapsFullWidthTable =
         isInlineBlock && _wrapsSingleFullWidthTable(element);
 
@@ -121,7 +156,7 @@ class AnchorHandler extends HtmlElementHandler {
         // A list-item link is a block box: its whole border box is the
         // link, not only its text.
         display == CssDisplay.listItem ||
-        (isInlineBlock && fillsWidth) ||
+        (isInlineBlock && percent) ||
         wrapsFullWidthTable ||
         (hasBlock && !isInlineBlock);
     // Content-sized inline box: an inline-block button (padding/bg/radius) that
@@ -518,20 +553,15 @@ class AnchorHandler extends HtmlElementHandler {
       final hover = link.hasHover
           ? linkHoverCallbacks(link, recognizer!)
           : null;
-      return WrappingTextSpan(
-        wrapping: span is WrappingTextSpan ? span.wrapping : null,
-        preserveWhitespace: preservesWhitespace(span),
-        text: span.text,
+      // Keep the copy and spoken text of hidden runs and bidi controls.
+      return copyTextSpan(
+        span,
         children: children,
-        style: span.style,
         recognizer: recognizer,
         // Hand cursor on hover for the tappable text, matching block links.
-        mouseCursor: SystemMouseCursors.click,
-        onEnter: hover?.onEnter ?? span.onEnter,
-        onExit: hover?.onExit ?? span.onExit,
-        semanticsLabel: span.semanticsLabel,
-        locale: span.locale,
-        spellOut: span.spellOut,
+        cursor: SystemMouseCursors.click,
+        onEnter: hover?.onEnter,
+        onExit: hover?.onExit,
       );
     }
     if (span is WidgetSpan) {

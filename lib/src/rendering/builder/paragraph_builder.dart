@@ -114,6 +114,22 @@ class ParagraphAssembler {
     if (trimmed.isEmpty) return null;
     var spans = [for (final r in trimmed) r.span];
     final hasInlineWidget = spans.any(hasInlineWidgetWithHeight);
+    // A zero-size wrapper suppresses gaps between inline children.
+    // Children that restore their font still size the line, as do icons.
+    final zeroFont =
+        containerStyle.resolvedFontSize <= 0 &&
+        !hasInlineWidget &&
+        !spans.any(_hasSizedText);
+    if (zeroFont &&
+        (containerStyle.lineHeightPx ?? 0) > 0 &&
+        plain.trim().isEmpty) {
+      // A fixed-height spacer made of non-breaking spaces has no glyph
+      // metrics. Keep the gap even when the reader enlarges the text.
+      _firstLine = false;
+      final lines =
+          '\n'.allMatches(plain).length + (plain.endsWith('\n') ? 0 : 1);
+      return SizedBox(height: lines * containerStyle.lineHeightPx!);
+    }
     // CSS splits a line height's leading evenly above and below the text
     // of every line, also of a line holding an inline box (an image, an
     // inline-block), whose strut keeps that half-leading below the
@@ -138,6 +154,26 @@ class ParagraphAssembler {
     final uniformText = spans.every(
       (span) => hasUniformTextMetrics(span, baseStyle, baseStyle),
     );
+    // Fallback fonts can contribute different ascents and descents to
+    // the same line. For uniform text with a specified line-height, keep
+    // the primary font's line box even when a glyph needs another font.
+    // Weight changes can use that same box. Larger text, different font
+    // families and inline widgets must still be able to grow a line.
+    final StrutStyle? strut;
+    if (uniformText) {
+      strut = baseStyle.height == null
+          ? null
+          : StrutStyle.fromTextStyle(
+              baseStyle,
+              leadingDistribution: distribution,
+              forceStrutHeight: true,
+            );
+    } else {
+      // Quirks mode gives an image-only line no minimum text height.
+      strut = session.lineHeightQuirk
+          ? null
+          : strutFor(containerStyle, distribution);
+    }
     // Drop collapsible whitespace at the very start/end of the line, the way
     // CSS strips it at a block's edges. Without this a source-indented run
     // like `<td>\n  •</td>` keeps a leading space before the bullet, which
@@ -145,11 +181,17 @@ class ParagraphAssembler {
     // `white-space:pre*`, and a non-breaking space is never stripped.
     if (!preserveWs) {
       collapseAdjacentSpaces(spans);
+      if (plain.contains(' \n') || plain.contains(' \u200b\n')) {
+        trimSpacesBeforeBreaks(spans);
+      }
       spans[0] = trimSpanWhitespace(
         spans.first,
         start: true,
         preserveNewlines: containerStyle.preservesNewlines,
       );
+      // An inline wrapper around collapsible spaces can become empty only
+      // after trimming. It creates no line, including beside a float.
+      if (!spans.any(hasInlineContent)) return null;
     }
     // The start edge of a padded or bordered inline box breaks the line
     // only where the text before it may break.
@@ -190,17 +232,45 @@ class ParagraphAssembler {
       spans[spans.length - 1] = trimSpanWhitespace(spans.last, start: false);
     }
     final source = breakCount > 0 ? tail!.content : TextSpan(children: spans);
-    // Authored `word-break`/`overflow-wrap` breaks also count for
-    // fit-to-width: one long breakable URL must not shrink the message.
-    final wrapping = containerStyle.preventsWrapping
-        ? null
-        : ParagraphWrap(source);
+    // A fitted table reserves the whole nowrap line in ParagraphMinWidth.
+    // If even the column minima exceed the available width, wrap the
+    // squeezed label before it paints across the adjacent cell.
+    final wrapSqueezedCell =
+        containerStyle.whiteSpace == CssWhiteSpace.nowrap &&
+        containerStyle.overflowHidden != true &&
+        !ellipsized &&
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        session.cssTables.canWrapCellText;
+    final wrapping = !containerStyle.preventsWrapping
+        ? ParagraphWrap(source)
+        : wrapSqueezedCell && plain.contains('-')
+        ? ParagraphWrap.squeezedCell(source)
+        : null;
+    // RichText scales the entire WidgetSpan in addition to the text that
+    // the embedded widget lays out through MediaQuery. In mixed paragraphs
+    // scale the fonts here instead. CSS boxes then keep their own dimensions
+    // and each nested paragraph still sees the original (possibly nonlinear)
+    // text scaler.
+    final text = wrapping?.text ?? source;
+    // The document already observes the host scaler. Do not register a
+    // second dependency on the layout context when building its paragraphs.
+    final scaler =
+        session.buildContext
+            .getInheritedWidgetOfExactType<MediaQuery>()
+            ?.data
+            .textScaler ??
+        TextScaler.noScaling;
+    // Include padding and text-indent placeholders inserted above.
+    final scaleFonts =
+        scaler != TextScaler.noScaling &&
+        !text.visitChildren((span) => span is! PlaceholderSpan);
     Widget paragraph = Text.rich(
-      wrapping?.text ?? source,
+      scaleFonts ? _scaleText(text, scaler) : text,
+      textScaler: scaleFonts ? TextScaler.noScaling : null,
       textWidthBasis: textWidthBasis,
       textAlign: containerStyle.effectiveTextAlign ?? TextAlign.start,
       textDirection: containerStyle.textDirection,
-      softWrap: !containerStyle.preventsWrapping,
+      softWrap: !containerStyle.preventsWrapping || wrapSqueezedCell,
       maxLines: ellipsized ? 1 : lineClamp,
       // A `white-space:nowrap` run wider than its line overflows the line,
       // drawn whole as in Chrome; the view's overflow strategy decides what
@@ -210,17 +280,11 @@ class ParagraphAssembler {
           : containerStyle.preventsWrapping || spans.any(_hasTextFragmentBox)
           ? TextOverflow.visible
           : null,
-      // Uniform text already carries this line-height. A duplicate strut
-      // can add a rounded pixel when a fallback emoji supplies metrics.
-      // Keep the CSS floor for smaller/different inline runs and widgets.
-      // In (limited-)quirks mode the block's strut only counts on lines
-      // with the block's direct text, and such text already carries the
-      // same metrics; lines of spans or images take their own height.
-      strutStyle: uniformText || session.lineHeightQuirk
-          ? null
-          : strutFor(containerStyle, distribution),
+      strutStyle: scaleFonts && strut?.fontSize != null
+          ? strut!.merge(StrutStyle(fontSize: scaler.scale(strut.fontSize!)))
+          : strut,
       textHeightBehavior: TextHeightBehavior(leadingDistribution: distribution),
-      style: baseStyle,
+      style: scaleFonts ? scaleFont(baseStyle, scaler) : baseStyle,
     );
     paragraph = HtmlParagraphSemantics.wrap(
       wrapping?.text ?? source,
@@ -265,12 +329,10 @@ class ParagraphAssembler {
       );
     }
     final zeroWhitespaceLine =
-        (plain.trim().isEmpty &&
-            (containerStyle.lineHeightPx == 0 ||
-                containerStyle.lineHeight == 0)) ||
-        // `font-size:0` text (a hidden preheader) has no height in Chrome;
-        // inline images still size the line of a `font-size:0` button.
-        (containerStyle.resolvedFontSize <= 0 && !hasInlineWidget);
+        zeroFont ||
+        (containerStyle.resolvedFontSize > 0 &&
+            (containerStyle.lineHeightPx ?? containerStyle.lineHeight) == 0 &&
+            plain.trim().isEmpty);
     // `<wbr>` (U+200B) is a break opportunity, not text: browsers copy
     // nothing for it, so keep it out of the clipboard as well.
     if (wrapping?.hasVisualBreaks == true || _copiesSoftBreak(source)) {
@@ -278,6 +340,7 @@ class ParagraphAssembler {
     }
     var minContentBreaks = wrapping?.minContentBreaks ?? const <int>[];
     if (session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        !containerStyle.preventsWrapping &&
         wrapping != null) {
       // Measure long link-like tokens as `overflow-wrap: break-word`
       // (Apple Mail's default) for the fit decision; the engine already
@@ -325,6 +388,43 @@ class ParagraphAssembler {
     return zeroWhitespaceLine
         ? SizedBox(height: 0, child: paragraph)
         : paragraph;
+  }
+
+  static bool _hasSizedText(InlineSpan span, [double inherited = 0]) {
+    if (span is! TextSpan) return false;
+    final size = span.style?.fontSize ?? inherited;
+    if (size > 0 && span.text?.isNotEmpty == true) return true;
+    return span.children?.any((child) => _hasSizedText(child, size)) ?? false;
+  }
+
+  static InlineSpan _scaleText(InlineSpan span, TextScaler scaler) {
+    if (span is! TextSpan) return span;
+    final children = span.children;
+    List<InlineSpan>? changed;
+    if (children != null) {
+      for (var i = 0; i < children.length; i++) {
+        final child = _scaleText(children[i], scaler);
+        if (!identical(child, children[i])) {
+          (changed ??= children.toList())[i] = child;
+        }
+      }
+    }
+    final style = span.style;
+    if (span is InlineBoxSpan && span.box.lines.isNotEmpty) {
+      return span.copy(
+        children: changed,
+        style: style == null ? null : scaleFont(style, scaler),
+        box: span.box.copyWith(
+          lines: [for (final line in span.box.lines) line.scaled(scaler)],
+        ),
+      );
+    }
+    if (changed == null && style?.fontSize == null) return span;
+    return copyTextSpan(
+      span,
+      children: changed,
+      style: style == null ? null : scaleFont(style, scaler),
+    );
   }
 
   /// Whether [span] holds an inline widget with a height of its own other
@@ -378,6 +478,7 @@ class ParagraphAssembler {
     }
     if (text == null ||
         !hasBreak ||
+        style.fontSize == 0 ||
         (style.fontSize == base.fontSize &&
             style.height == base.height &&
             style.fontFamily == base.fontFamily)) {

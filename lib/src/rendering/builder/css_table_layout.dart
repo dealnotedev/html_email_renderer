@@ -59,6 +59,15 @@ class CssTableLayout {
 
   final BuildSession session;
 
+  /// Descendant blocks of a fitted cell may need to wrap with the cell.
+  /// The innermost cell decides whether it clips its own overflow.
+  bool get canWrapCellText => _containingCell?.wrap ?? false;
+  ({bool wrap, CssTableParent grid})? _containingCell;
+
+  // A sliver may evict and rebuild a table. Keep only its reservation,
+  // never its cell widgets or grid, until the document is planned again.
+  final _reservedSlots = Map<dom.Element, int>.identity();
+
   static const _tablePartTags = {
     'thead',
     'tbody',
@@ -399,32 +408,50 @@ class CssTableLayout {
         collapsed: false,
       );
     }
-    // Row groups bound row spans.
-    for (var end = rows.length; end > 0;) {
-      final group = rows[end - 1].group;
-      var start = end - 1;
-      while (start > 0 && identical(rows[start - 1].group, group)) {
-        start--;
-      }
-      for (var i = start; i < end; i++) {
-        rows[i].groupEnd = end;
-      }
-      end = start;
-    }
-    final placement = placeCssTableCells([
+    // Defer the row scan until after the grid budget check, except
+    // for the two or three candidate cells we may rearrange first.
+    late final cellStyles = <dom.Element, HtmlStyle>{
       for (final row in rows)
-        (
-          groupEnd: row.groupEnd,
-          cells: [
-            for (final cell in row.cells)
-              (
-                rows: cell.rowSpan,
-                columns: cell.spansAllColumns ? 1 : cell.columnSpan,
-              ),
-          ],
-        ),
-    ]);
+        for (final cell in row.cells)
+          if (cell.element != null) cell.element!: cell.ctx.style,
+    };
+    late final dataTable =
+        html &&
+        isHtmlDataTable(
+          table,
+          containsTable: (cell) => session.facts
+              .of(
+                cell,
+                cellStyles[cell] ??
+                    session.resolver.resolve(cell, ctx.childInherited),
+              )
+              .hasTable,
+        );
+    if (html &&
+        !shrinkToFit &&
+        rows.length == 1 &&
+        model.columnHints.isEmpty &&
+        ctx.style.tableLayoutFixed != true &&
+        _stackArticles(rows.single) &&
+        !dataTable) {
+      // Reuse the original styled cells. Only their grid coordinates
+      // change, so reading order, anchors and hit areas stay together.
+      final row = rows.removeLast();
+      for (final cell in row.cells) {
+        rows.add(
+          _TableRow(
+            row.ctx,
+            group: row.group,
+            kind: row.kind,
+            element: row.element,
+          )..cells.add(cell),
+        );
+      }
+    }
+    // Two anonymous runs under one parent have different first cells.
+    final placement = _placeCells(cellRun?.first ?? table, rows);
     if (placement == null) {
+      session.tableGridLimitExceeded = true;
       // A grid beyond the layout budget: the rows stack.
       return CssTableGridResult(
         widget: withCaptions(_stackRows(rows, ctx)),
@@ -487,23 +514,6 @@ class CssTableLayout {
       );
     }
 
-    final cellStyles = <dom.Element, HtmlStyle>{
-      for (final placed in slots)
-        if (placed.cell.element != null)
-          placed.cell.element!: placed.cell.ctx.style,
-    };
-    final dataTable =
-        html &&
-        isHtmlDataTable(
-          table,
-          containsTable: (cell) => session.facts
-              .of(
-                cell,
-                cellStyles[cell] ??
-                    session.resolver.resolve(cell, ctx.childInherited),
-              )
-              .hasTable,
-        );
     final ariaName = dataTable
         ? HtmlAria.of(table).name(session.documentOrder(table))
         : null;
@@ -515,22 +525,61 @@ class CssTableLayout {
     final semanticsLabel =
         ariaName ??
         tableNamingCaption?.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    // A desktop width on the wrapper alone need not shrink the entire
+    // message. The grid still uses that width where it fits, and its
+    // contents still report their own minimum widths.
+    bool canReflow() {
+      final w = style.width;
+      if (!html ||
+          shrinkToFit ||
+          dataTable ||
+          model.columnHints.isNotEmpty ||
+          session.config.overflow != HtmlOverflowStrategy.fitToWidth) {
+        return false;
+      }
+      // Banners, empty spacers and text often repeat the same desktop
+      // width, even in a percentage table. Their actual contents still
+      // contribute minimum widths, including nested tables and icons.
+      if (columns == 1) {
+        return HtmlAria.of(table).presentation ||
+            w?.unit == CssLengthUnit.percent ||
+            session.hasMessageProse;
+      }
+      if (style.tableLayoutFixed == true) return false;
+      if (session.hasMessageProse) return true;
+      if (w == null || w.isAuto || w.hasPercentage) return false;
+      // For short standalone tables, only relax a legacy width attribute
+      // on flexible text columns.
+      if (!table.attributes.containsKey('width') ||
+          session.owner.authoredValueFor(table, 'width') != null ||
+          session.owner.authoredValueFor(table, 'inline-size') != null ||
+          cellStyles.length != slots.length) {
+        return false;
+      }
+      return cellStyles.entries.every((entry) {
+        final width = entry.value.width;
+        if (width != null && !width.isAuto) return false;
+        final facts = session.facts.of(entry.key, entry.value);
+        return facts.hasVisibleText && !facts.hasImage && !facts.hasTable;
+      });
+    }
+
+    final reflowWrapper = canReflow();
     final sizing = _sizing(
       ctx,
       html: html,
+      reflowWrapper: reflowWrapper,
       width: width,
       percentHeightPx: percentHeightPx,
     );
+    final fixed = style.tableLayoutFixed == true && !sizing.width.isAuto;
     final children = <Widget>[
       for (final placed in slots)
         _cellWidget(
           placed,
-          // Under fit-to-width a fixed-width column reports its width as
-          // its minimum, so the whole message scales to the designed width;
-          // the text of a percentage-width table still reflows.
-          fixedIsMinimum: (facts) =>
-              session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
-              (sizing.width.percent == null || !facts.hasVisibleText),
+          grid: fixed ? CssTableParent.fixed : CssTableParent.auto,
+          reflowWrapper: reflowWrapper,
+          percentageTable: sizing.width.percent != null,
           columns: columns,
           rtl: rtl,
           cellPadding: cellPadding,
@@ -548,6 +597,18 @@ class CssTableLayout {
         ),
     ];
 
+    final followBannerHeight =
+        reflowWrapper &&
+        sizing.width.fixed != null &&
+        sizing.height != null &&
+        style.backgroundImage == null &&
+        style.backgroundLayers == null &&
+        slots.length == 1 &&
+        _repeatsBannerSize(
+          slots.single.cell,
+          sizing.width.fixed!,
+          sizing.height!,
+        );
     final grid = CssTable(
       rowCount: rows.length,
       columnCount: columns,
@@ -564,11 +625,15 @@ class CssTableLayout {
       minWidth: sizing.minWidth,
       minWidthPercent: sizing.minWidthPercent,
       maxWidth: sizing.maxWidth,
-      height: sizing.height,
+      maxWidthPercent: style.maxWidth?.unit == CssLengthUnit.percent
+          ? style.maxWidth!.value
+          : null,
+      height: followBannerHeight ? null : sizing.height,
       heightPercent: sizing.heightPercent,
       horizontalSpacing: spacing.h,
       verticalSpacing: spacing.v,
-      fixedLayout: style.tableLayoutFixed == true && !sizing.width.isAuto,
+      fixedLayout: fixed,
+      parentGrid: _containingCell?.grid ?? CssTableParent.none,
       textDirection: direction,
       collapsedBorders: borderGrid,
       semantics: dataTable ? CssTableSemantics.data : CssTableSemantics.layout,
@@ -591,7 +656,67 @@ class CssTableLayout {
       squeezeToFit: session.config.overflow == HtmlOverflowStrategy.fitToWidth,
       children: children,
     );
-    return CssTableGridResult(widget: withCaptions(grid), collapsed: collapse);
+    // Scope RTL ordering to the grid. Captions and text around the table
+    // keep their own reading order, as do the contents of each cell.
+    final selectable = rtl && columns > 1
+        ? HtmlSelectionStructure(rtlTable: true, child: grid)
+        : grid;
+    return CssTableGridResult(
+      widget: withCaptions(selectable),
+      collapsed: collapse,
+    );
+  }
+
+  // A single banner often has its dimensions repeated on its wrapper.
+  // Let the scaled image supply the height so the desktop height doesn't
+  // leave equal blank bands above and below the artwork.
+  bool _repeatsBannerSize(_TableCell cell, double width, double height) {
+    final element = cell.element;
+    if (element == null || width <= 0 || height <= 0) return false;
+    final facts = session.facts.of(element, cell.ctx.style);
+    if (!facts.hasImage || facts.hasVisibleText || facts.hasTable) return false;
+    var image = element.children.singleOrNull;
+    if (image?.localName == 'a') image = image!.children.singleOrNull;
+    if (image == null || image.localName != 'img') return false;
+    return double.tryParse(image.attributes['width'] ?? '') == width &&
+        double.tryParse(image.attributes['height'] ?? '') == height;
+  }
+
+  // Stack only independent articles. A label/value pair, a navigation
+  // strip and a multi-row grid all rely on alignment across columns.
+  bool _stackArticles(_TableRow row) {
+    if (session.config.overflow != HtmlOverflowStrategy.fitToWidth ||
+        row.kind != _GroupKind.body ||
+        row.cells.length < 2 ||
+        row.cells.length > 3 ||
+        row.ctx.style.height?.isAuto == false) {
+      return false;
+    }
+    var fontSize = 0.0;
+    for (final cell in row.cells) {
+      final element = cell.element;
+      if (element == null ||
+          element.localName != 'td' ||
+          cell.rowSpan != 1 ||
+          cell.columnSpan != 1) {
+        return false;
+      }
+      final style = cell.ctx.style;
+      final facts = session.facts.of(element, style);
+      if (!facts.hasProse ||
+          !facts.hasLink ||
+          !facts.hasBlockChild ||
+          facts.hasPositioned ||
+          facts.hasFormControl) {
+        return false;
+      }
+      fontSize = math.max(fontSize, style.resolvedFontSize);
+    }
+    final scaler = MediaQuery.maybeTextScalerOf(session.buildContext);
+    final em = scaler?.scale(fontSize) ?? fontSize;
+    // Below about 14 em per article the phone would show very few
+    // words per line. A resize or a change of text scale rechecks this.
+    return session.availableWidth < row.cells.length * 14 * em;
   }
 
   static bool _isColumnHeader(dom.Element cell, _TableRow row) {
@@ -801,6 +926,45 @@ class CssTableLayout {
     flush();
   }
 
+  CssTableGrid? _placeCells(dom.Element key, List<_TableRow> rows) {
+    final reserved = _reservedSlots[key] ?? 0;
+    final remaining =
+        session.config.maxTableGridSlots -
+        session.tableGridSlotsUsed +
+        reserved;
+    if (rows.length > remaining) return null;
+    // Row groups bound row spans.
+    for (var end = rows.length; end > 0;) {
+      final group = rows[end - 1].group;
+      var start = end - 1;
+      while (start > 0 && identical(rows[start - 1].group, group)) {
+        start--;
+      }
+      for (var i = start; i < end; i++) {
+        rows[i].groupEnd = end;
+      }
+      end = start;
+    }
+    final placement = placeCssTableCells([
+      for (final row in rows)
+        (
+          groupEnd: row.groupEnd,
+          cells: [
+            for (final cell in row.cells)
+              (
+                rows: cell.rowSpan,
+                columns: cell.spansAllColumns ? 1 : cell.columnSpan,
+              ),
+          ],
+        ),
+    ], maxSlots: remaining);
+    if (placement != null && placement.slotCount > reserved) {
+      session.tableGridSlotsUsed += placement.slotCount - reserved;
+      _reservedSlots[key] = placement.slotCount;
+    }
+    return placement;
+  }
+
   Widget _stackRows(List<_TableRow> rows, HtmlRenderContext ctx) =>
       session.blocks.flow([
         for (final row in rows)
@@ -845,6 +1009,7 @@ class CssTableLayout {
   _sizing(
     HtmlRenderContext ctx, {
     required bool html,
+    required bool reflowWrapper,
     CssTableWidth? width,
     double? percentHeightPx,
   }) {
@@ -907,23 +1072,32 @@ class CssTableLayout {
         }
       }
     }
-    if (tableWidth.fixed != null) {
-      session.noteFixedWidth(tableWidth.fixed! + inset);
-    }
     double? grid(double? px) => px == null ? null : math.max(0.0, px - inset);
+    final minWidth = grid(_px(style.minWidth, style));
+    final maxWidth = grid(_px(style.maxWidth, style));
+    session.noteFixedWidth(
+      // A percentage wrapper can still have a desktop minimum. Without
+      // this hint the cells can be painted outside the grid's hit area.
+      tableWidth.fixed ?? (reflowWrapper ? minWidth : null),
+      minWidth: minWidth,
+      maxWidth: reflowWrapper || style.maxWidth?.hasPercentage == true
+          ? 0
+          : maxWidth,
+      extra: horizontalInset + margins,
+    );
     final height = percentHeightPx ?? _px(style.height, style);
     final h = style.height;
     return (
       width: tableWidth,
       percentBasisExtra: margins + horizontalInset,
       percentInset: inset,
-      minWidth: grid(_px(style.minWidth, style)),
+      minWidth: minWidth,
       minWidthPercent: style.minWidth?.unit == CssLengthUnit.percent
           ? style.minWidth!.value
           : null,
       // A px `max-width` caps the grid; the table box itself stays as wide
       // as the table (a box with only `max-width` would fill its container).
-      maxWidth: grid(_px(style.maxWidth, style)),
+      maxWidth: maxWidth,
       height: height == null
           ? null
           : math.max(0.0, height - (borderBox ? verticalInset : 0)),
@@ -999,7 +1173,9 @@ class CssTableLayout {
 
   Widget _cellWidget(
     _PlacedCell placed, {
-    required bool Function(ElementFacts facts) fixedIsMinimum,
+    required CssTableParent grid,
+    required bool reflowWrapper,
+    required bool percentageTable,
     required int columns,
     required bool rtl,
     required double cellPadding,
@@ -1048,7 +1224,7 @@ class CssTableLayout {
     if (element == null) {
       // An anonymous cell (or a row a host handler built): no box of its
       // own; the row's background still shows behind it.
-      final content = cell.override ?? _anonymousContent(cell);
+      final content = _cellContentOf(cell, ctx, grid: grid);
       Widget box = CssTableCellContent(
         verticalAlign: CssTableVerticalAlign.baseline,
         child: content,
@@ -1096,10 +1272,6 @@ class CssTableLayout {
           ? CssTableVerticalAlign.middle
           : CssTableVerticalAlign.baseline,
     );
-    Widget content = CssTableCellContent(
-      verticalAlign: verticalAlign,
-      child: _cellContentOf(cell, ctx),
-    );
     final boxSizing = style.boxSizing == CssBoxSizing.borderBox;
     final padding = style.padding == null
         ? EdgeInsets.all(cellPadding)
@@ -1107,6 +1279,32 @@ class CssTableLayout {
             fontSize: style.resolvedFontSize,
             rootFontSize: _rootFontSize,
           );
+    final facts = session.facts.of(element, style);
+    final edges = style.padding ?? _edges(padding);
+    // Desktop gutters can take up the entire cell after a grid narrows.
+    // Keep the decoration on the cell. A single column or a centred
+    // label can also trade symmetric insets for a whole word.
+    final keepWords =
+        facts.hasVisibleText &&
+        !facts.hasImage &&
+        padding.left == padding.right &&
+        ((reflowWrapper && columns == 1) ||
+            (facts.hasLink && style.effectiveTextAlign == TextAlign.center));
+    final flexiblePadding =
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        (facts.hasLink || keepWords) &&
+        !facts.hasTable &&
+        style.overflowHidden != true &&
+        padding.horizontal > 0 &&
+        edges.left?.hasPercentage != true &&
+        edges.right?.hasPercentage != true;
+    Widget content = CssTableCellContent(
+      verticalAlign: verticalAlign,
+      adaptivePadding: flexiblePadding
+          ? (left: padding.left, right: padding.right, keepWords: keepWords)
+          : null,
+      child: _cellContentOf(cell, ctx, grid: grid),
+    );
     final borders = borderGrid != null
         ? null
         : (style.borders ?? defaultBorder);
@@ -1141,7 +1339,9 @@ class CssTableLayout {
     Widget decorated = session.boxes.decorate(
       content,
       HtmlStyle(
-        padding: style.padding ?? _edges(EdgeInsets.all(cellPadding)),
+        padding: flexiblePadding
+            ? CssEdges(top: edges.top, bottom: edges.bottom)
+            : edges,
         backgroundColor: style.backgroundColor ?? fallbackBackground,
         backgroundImage: style.backgroundImage,
         backgroundPositionX: style.backgroundPositionX,
@@ -1166,7 +1366,6 @@ class CssTableLayout {
     }
     decorated = wrapCellLink(decorated, element, ctx);
     final header = _isColumnHeader(element, placed.tableRow);
-    final facts = session.facts.of(element, style);
     if (dataTable ||
         facts.hasVisibleText ||
         facts.hasImage ||
@@ -1190,7 +1389,7 @@ class CssTableLayout {
         );
       }
     }
-    final images = _imageSizing(element, ctx);
+    final images = _imageSizing(element, ctx, facts);
     // A px `min-width` is the cell's least border-box width, like the
     // widest unbreakable content (Chrome). An authored minimum also wins
     // when the two width bounds conflict.
@@ -1199,8 +1398,15 @@ class CssTableLayout {
     final maxWidthPx = authoredMax == null
         ? null
         : math.max(authoredMax, minWidthPx ?? 0);
+    // An action can report zero intrinsic width (a percentage link).
+    // Reserve a small target inside its padding during column allocation.
+    final contentMin = images.hard > 0
+        ? images.hard
+        : flexiblePadding && facts.hasLink
+        ? 24.0
+        : 0.0;
     final minWidth = math.max(
-      images.hard > 0 ? images.hard + horizontalExtra : 0.0,
+      contentMin > 0 ? contentMin + horizontalExtra : 0.0,
       minWidthPx == null || minWidthPx <= 0
           ? 0.0
           : boxSizing
@@ -1228,7 +1434,11 @@ class CssTableLayout {
       column: placed.column,
       rowSpan: placed.rowSpan,
       columnSpan: placed.columnSpan,
-      fixedWidth: fixedWidth,
+      // A single fixed track already fills the table. Repeating the
+      // desktop width on row one would force that track to overflow.
+      fixedWidth: reflowWrapper && columns == 1 && grid == CssTableParent.fixed
+          ? null
+          : fixedWidth,
       percentWidth: percentWidth,
       minWidth: minWidth > 0 ? minWidth : null,
       softMinWidth: images.soft > 0 ? images.soft + horizontalExtra : null,
@@ -1238,7 +1448,10 @@ class CssTableLayout {
           ? maxWidthPx + collapsedInsets.horizontal
           : maxWidthPx + horizontalExtra,
       fillsColumn: images.fills,
-      fixedIsMinimum: fixedIsMinimum(facts),
+      fixedIsMinimum:
+          session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+          !reflowWrapper &&
+          (!percentageTable || !facts.hasVisibleText),
       verticalAlign: verticalAlign,
       header: header,
       contentBottomInset:
@@ -1267,11 +1480,19 @@ class CssTableLayout {
   ({double hard, double soft, bool fills}) _imageSizing(
     dom.Element cell,
     HtmlRenderContext cellCtx,
+    ElementFacts cellFacts,
   ) {
     final facts = session.facts;
-    if (!facts.of(cell, cellCtx.style).hasImage) {
+    if (!cellFacts.hasImage) {
       return (hard: 0, soft: 0, fills: false);
     }
+    // A responsive image can shrink, but an image-only link still
+    // needs space to work as a button. Keep up to an icon's width even
+    // with max-width:100%, and request the full width when it fits.
+    final imageAction =
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        cellFacts.hasLink &&
+        !cellFacts.hasVisibleText;
     var hard = 0.0;
     var soft = 0.0;
     var fills = false;
@@ -1285,16 +1506,25 @@ class CssTableLayout {
         if (tag == 'img') {
           final width = style.width;
           final maxWidth = style.maxWidth;
-          if (width?.unit == CssLengthUnit.percent) {
-            if (width!.value > 0) fills = true;
+          final fluid = width?.unit == CssLengthUnit.percent;
+          if (fluid) {
+            if (width!.value <= 0) continue;
+            fills = true;
+            // A percentage of a collapsed column is zero. For a linked
+            // image use its HTML width or pixel cap, falling back to the
+            // space reserved for an icon when neither is specified.
+            if (!imageAction) continue;
+          }
+          if (maxWidth?.unit == CssLengthUnit.percent &&
+              (!imageAction || maxWidth!.value <= 0)) {
             continue;
           }
-          if (maxWidth?.unit == CssLengthUnit.percent) continue;
           var px =
               _px(width, style) ??
               double.tryParse(child.attributes['width']?.trim() ?? '') ??
-              _px(maxWidth, style);
-          if (px == null || px <= 0) continue;
+              _px(maxWidth, style) ??
+              (fluid ? _iconSize : null);
+          if (px == null || !px.isFinite || px <= 0) continue;
           final cap = _px(maxWidth, style);
           if (cap != null && cap < px) px = cap;
           final margin = style.margin?.resolve(
@@ -1306,8 +1536,9 @@ class CssTableLayout {
               math.max(0.0, margin?.right ?? 0);
           if (px <= _iconSize) {
             if (px > hard) hard = px;
-          } else if (px > soft) {
-            soft = px;
+          } else {
+            if (imageAction) hard = _iconSize;
+            if (px > soft) soft = px;
           }
           continue;
         }
@@ -1334,13 +1565,23 @@ class CssTableLayout {
     return session.blocks.flow(results, inherited);
   }
 
-  Widget _cellContentOf(_TableCell cell, HtmlRenderContext ctx) {
-    final element = cell.element;
-    if (element == null) return cell.override ?? _anonymousContent(cell);
-    // A cell is one box level deeper than its table.
-    return session.canNestBox
-        ? session.nestBox(() => cellContent(element, ctx))
-        : cellContent(element, ctx);
+  Widget _cellContentOf(
+    _TableCell cell,
+    HtmlRenderContext ctx, {
+    CssTableParent grid = CssTableParent.none,
+  }) {
+    final previous = _containingCell;
+    _containingCell = (wrap: ctx.style.overflowHidden != true, grid: grid);
+    try {
+      final element = cell.element;
+      if (element == null) return cell.override ?? _anonymousContent(cell);
+      // A cell is one box level deeper than its table.
+      return session.canNestBox
+          ? session.nestBox(() => cellContent(element, ctx))
+          : cellContent(element, ctx);
+    } finally {
+      _containingCell = previous;
+    }
   }
 
   /// A cell's content: a host handler's override, or its children flowed
@@ -1412,21 +1653,42 @@ class CssTableLayout {
   /// hits the cell in its padding), so the default
   /// `HtmlLinkHitArea.borderBox` leaves cells alone.
   Widget wrapCellLink(Widget child, dom.Element cell, HtmlRenderContext ctx) {
+    final target = _buttonCellTarget(cell, ctx);
+    if (target == null) return child;
+    return HtmlLinkBox(
+      target: target,
+      behavior: HitTestBehavior.opaque,
+      child: child,
+    );
+  }
+
+  /// A responsive cell can have margins or leave space beside it. Only
+  /// its marked border box belongs to the button, unlike a grid slot.
+  Widget Function(Widget)? responsiveCellLink(
+    dom.Element cell,
+    HtmlRenderContext ctx,
+  ) {
+    final target = _buttonCellTarget(cell, ctx);
+    if (target == null) return null;
+    return (box) => HtmlLinkBox(target: target, ownBox: true, child: box);
+  }
+
+  HtmlLinkTarget? _buttonCellTarget(dom.Element cell, HtmlRenderContext ctx) {
     if (ctx.config.linkHitArea != HtmlLinkHitArea.buttonCells ||
         !HtmlLinkTarget.hasHandlers(ctx.config) ||
         ctx.style.visibilityHidden == true ||
         ctx.style.pointerEventsNone == true) {
-      return child;
+      return null;
     }
     final facts = session.facts.of(cell, ctx.style);
     // A cell holding a table is a layout container, not a button; skipping
     // it keeps this scan from walking nested tables at every level.
-    if (!facts.hasLink || facts.hasTable) return child;
+    if (!facts.hasLink || facts.hasTable) return null;
     final links = [
       for (final a in cell.getElementsByTagName('a'))
         if ((a.attributes['href'] ?? '').trim().isNotEmpty) a,
     ];
-    if (links.length != 1) return child;
+    if (links.length != 1) return null;
     final link = links.first;
     for (
       dom.Element? node = link;
@@ -1437,14 +1699,14 @@ class CssTableLayout {
       if (style.display == CssDisplay.none ||
           style.visibilityHidden == true ||
           style.pointerEventsNone == true) {
-        return child;
+        return null;
       }
     }
     // All of the cell's text must live inside that link (an image-only icon
     // has none; a text button's label matches); otherwise the cell mixes
     // the link with other content and the whole box shouldn't navigate.
-    if (cell.text.trim() != link.text.trim()) return child;
-    final target = _cellLinkTarget(
+    if (cell.text.trim() != link.text.trim()) return null;
+    return _cellLinkTarget(
       ctx.config,
       session.linkScope,
       link.attributes['href']!,
@@ -1452,12 +1714,6 @@ class CssTableLayout {
       attributesOf(link),
       session.documentOrder(link).position(link),
       HtmlAria.of(link).name(session.documentOrder(link)),
-    );
-    if (target == null) return child;
-    return HtmlLinkBox(
-      target: target,
-      behavior: HitTestBehavior.opaque,
-      child: child,
     );
   }
 
@@ -1495,10 +1751,22 @@ class CssTableLayout {
     required bool legacyBorder,
     required Color legacyBorderColor,
   }) {
+    // Resolve widths on the device pixel grid before comparing competing
+    // borders. Otherwise the fractional error accumulates over every row.
+    final density = session.collapsedBorderDensity ??=
+        MediaQuery.maybeDevicePixelRatioOf(session.buildContext) ?? 1.0;
+    final ratio = density.isFinite && density > 0 ? density : 1.0;
+    double snapped(double width) {
+      if (!width.isFinite || width <= 0) return 0;
+      final pixels = width * ratio;
+      if (!pixels.isFinite) return width;
+      return math.max(1.0, pixels.floorToDouble()) / ratio;
+    }
+
     CssCollapsedBorder? border(CssBorderSide? side) {
       if (side == null) return null;
       return CssCollapsedBorder(
-        width: side.width.isFinite ? side.width : 0,
+        width: snapped(side.width),
         color: side.color,
         style: side.style == CssBorderStyle.doubleLine
             ? 'double'
@@ -1514,7 +1782,10 @@ class CssTableLayout {
             bottom: border(borders.bottom),
             left: border(borders.left),
           );
-    final rule = CssCollapsedBorder(width: 1, color: legacyBorderColor);
+    final rule = CssCollapsedBorder(
+      width: snapped(1),
+      color: legacyBorderColor,
+    );
     CssCollapsedSides ruleSides() => switch (rules) {
       'all' => CssCollapsedSides(
         top: rule,

@@ -57,6 +57,18 @@ class InlineDecorationLine {
   /// The share of the text's content area above its baseline.
   final double ascentShare;
 
+  /// Keep the stroke's position relative to the scaled font. Explicit CSS
+  /// stroke thickness and offset stay in logical pixels.
+  InlineDecorationLine scaled(TextScaler scaler) => InlineDecorationLine(
+    line: line,
+    color: color,
+    style: style,
+    thickness: thickness,
+    offset: offset,
+    fontSize: scaler.scale(fontSize),
+    ascentShare: ascentShare,
+  );
+
   @override
   bool operator ==(Object other) =>
       other is InlineDecorationLine &&
@@ -259,6 +271,7 @@ class InlineBoxSpan extends WrappingTextSpan {
   /// A copy with the given fields replaced (see `copyTextSpan`).
   InlineBoxSpan copy({
     InlineBoxStyle? box,
+    TextStyle? style,
     String? text,
     List<InlineSpan>? children,
     GestureRecognizer? recognizer,
@@ -272,7 +285,7 @@ class InlineBoxSpan extends WrappingTextSpan {
     preserveWhitespace: preserveWhitespace,
     text: text ?? this.text,
     children: children ?? this.children,
-    style: style,
+    style: style ?? this.style,
     recognizer: recognizer ?? this.recognizer,
     mouseCursor: cursor ?? mouseCursor,
     onEnter: onEnter,

@@ -618,7 +618,7 @@ class FloatLayout {
       out.flushColumns();
     }
 
-    for (final result in joinMixedInlineBlocks(results)) {
+    for (final result in joinMixedInlineBlocks(results, containerStyle)) {
       final isFloat =
           result is FloatResult ||
           (result is ColumnResult && isFloatable(result));

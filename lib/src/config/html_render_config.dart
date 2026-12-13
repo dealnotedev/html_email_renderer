@@ -114,9 +114,9 @@ enum HtmlOverflowStrategy {
   /// [HtmlRenderConfig.zoom] or [horizontalScroll] nothing is extended.
   clip,
 
-  /// Scale an oversized message down to fit the view's width, like a mobile
-  /// mail client. Its clip is
-  /// extended by the ink of inline boxes like [clip]'s.
+  /// Scale an oversized message down to fit the view's width. If content
+  /// still overflows at [HtmlRenderConfig.fitToWidthMinScale], the reader
+  /// can pan horizontally. The vertical clip allows inline ink as in [clip].
   fitToWidth,
 
   /// Lay the message out at the view's width and let the user pan
@@ -438,6 +438,7 @@ class HtmlRenderConfig {
     this.maxCssRules = 10000,
     this.maxCssMatchVisits = 2000000,
     this.maxLayoutNesting = 32,
+    this.maxTableGridSlots = 1000000,
     this.maxBoxNesting = 64,
     this.selection,
     this.zoom,
@@ -483,6 +484,7 @@ class HtmlRenderConfig {
        assert(maxCssRules > 0),
        assert(maxCssMatchVisits > 0),
        assert(maxLayoutNesting > 0, 'maxLayoutNesting must be positive'),
+       assert(maxTableGridSlots >= 0, 'maxTableGridSlots must be non-negative'),
        assert(maxBoxNesting >= 0);
 
   /// Resolves `<img src>` to an image (or blocks it). Defaults to the
@@ -871,20 +873,11 @@ class HtmlRenderConfig {
   /// [HtmlOverflowStrategy.clip].
   final HtmlOverflowStrategy overflow;
 
-  /// Scales the whole email down to fit a narrow viewport, the way a mobile mail
-  /// client (or a mobile browser's viewport) presents an oversized email: the
-  /// layout is computed at its natural width, then the result is shrunk to fit.
-  ///
-  /// Responsive emails (those that adapt via `@media`, `width:100%`, etc.) reach
-  /// the viewport width on their own and are left at scale 1; only content that
-  /// stays wider than the viewport (fixed-width/legacy layouts) is scaled down,
-  /// so it's shown whole instead of clipped on the right. Off by default
-  /// (overflow is clipped, see [overflow]).
-  ///
-  /// Lower bound for the [HtmlOverflowStrategy.fitToWidth] scale. Wider
-  /// content is re-laid out at a
-  /// narrower logical width once this floor is reached, keeping the painted
-  /// result inside the viewport without making text unreadably small.
+  /// Lower bound for the [HtmlOverflowStrategy.fitToWidth] scale. Responsive
+  /// content that fits stays at scale 1. At the minimum scale, the view
+  /// lays the message out at a narrower logical width and lets the reader
+  /// pan to any remaining overflow. [HtmlRenderReport.fitOverflow] reports
+  /// the pan range in logical pixels.
   final double fitToWidthMinScale;
 
   /// Optional host-selected space for sides without authored text gutters.
@@ -956,6 +949,16 @@ class HtmlRenderConfig {
   /// vertically, without table semantics, so all of their content still
   /// renders at linear cost. Must be positive.
   final int maxLayoutNesting;
+
+  /// Total grid slots available to HTML and CSS tables in one document
+  /// build. A table consumes its full rows-by-columns rectangle, including
+  /// gaps, or the area of all its cells if overlapping spans cost more.
+  /// Tables that do not fit the remaining budget show their cells stacked
+  /// in reading order. Slivers reserve slots as tables are first built.
+  /// Revisiting a table keeps its reservation until the next document build.
+  /// Zero stacks every table. The per-table limits of
+  /// 1,000 columns and 1,000,000 slots still apply.
+  final int maxTableGridSlots;
 
   /// Maximum nesting of widget-producing boxes: inline-blocks, decorated,
   /// horizontally padded or `nowrap` inline spans, `<sub>`/`<sup>`,
@@ -1038,9 +1041,8 @@ class HtmlRenderConfig {
   ///
   /// The size is the one [HtmlRenderReport.contentSize] reports: the
   /// message after `HtmlOverflowStrategy.fitToWidth` scaling, without
-  /// [fallbackHorizontalPadding]; content panned sideways by
-  /// `HtmlOverflowStrategy.horizontalScroll` or a block scroller is not
-  /// counted. Sliver measurements include the fallback gutters and wait
+  /// [fallbackHorizontalPadding]. The width excludes content revealed by
+  /// panning horizontally. Sliver measurements include the fallback gutters and wait
   /// until all chunks are measured. The error and content-limit fallbacks
   /// report their own size.
   /// `HtmlEmailController.contentSize` holds the same value.
@@ -1175,6 +1177,7 @@ class HtmlRenderConfig {
     int? maxCssRules,
     int? maxCssMatchVisits,
     int? maxLayoutNesting,
+    int? maxTableGridSlots,
     int? maxBoxNesting,
     HtmlSelectionConfig? selection,
     bool clearSelection = false,
@@ -1329,6 +1332,7 @@ class HtmlRenderConfig {
       maxCssRules: maxCssRules ?? this.maxCssRules,
       maxCssMatchVisits: maxCssMatchVisits ?? this.maxCssMatchVisits,
       maxLayoutNesting: maxLayoutNesting ?? this.maxLayoutNesting,
+      maxTableGridSlots: maxTableGridSlots ?? this.maxTableGridSlots,
       maxBoxNesting: maxBoxNesting ?? this.maxBoxNesting,
       selection: pick(selection, this.selection, clearSelection),
       zoom: pick(zoom, this.zoom, clearZoom),
@@ -1438,6 +1442,7 @@ class HtmlRenderConfig {
         other.maxCssRules == maxCssRules &&
         other.maxCssMatchVisits == maxCssMatchVisits &&
         other.maxLayoutNesting == maxLayoutNesting &&
+        other.maxTableGridSlots == maxTableGridSlots &&
         other.maxBoxNesting == maxBoxNesting &&
         other.selection == selection &&
         other.zoom == zoom &&
@@ -1513,6 +1518,7 @@ class HtmlRenderConfig {
     maxCssRules,
     maxCssMatchVisits,
     maxLayoutNesting,
+    maxTableGridSlots,
     maxBoxNesting,
     selection,
     zoom,

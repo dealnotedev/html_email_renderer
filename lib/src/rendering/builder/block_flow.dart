@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
 
+import '../../config/html_render_config.dart';
 import '../../css/css_length.dart';
 import '../../css/css_values.dart';
 import '../../css/html_style.dart';
@@ -27,8 +28,78 @@ class BlockFlow {
 
   final BuildSession session;
 
+  double? _quoteGutter;
+
   /// A `display:block` element without a handler.
   List<HtmlBuildResult> buildBlockElement(
+    dom.Element element,
+    HtmlRenderContext ctx,
+  ) {
+    if (element.localName == 'blockquote' &&
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth) {
+      final previous = _quoteGutter;
+      try {
+        if (previous == null) {
+          final levels = session.facts.of(element, ctx.style).quoteDepth;
+          if (levels > 1) _quoteGutter = session.availableWidth / 3 / levels;
+        }
+        if (_quoteGutter case final limit? when limit > 0) {
+          final style = _fitQuote(ctx.style, limit);
+          if (!identical(style, ctx.style)) {
+            ctx = session.contexts.withStyle(
+              element,
+              style,
+              formattingRoot: ctx.formattingRoot,
+            );
+          }
+        }
+        return _buildBlock(element, ctx);
+      } finally {
+        _quoteGutter = previous;
+      }
+    }
+    return _buildBlock(element, ctx);
+  }
+
+  // Default 40px margins on each side leave a fourth nested quote no
+  // text area at 320px. Keep two thirds of the reader for the text.
+  // Shrink only positive horizontal spacing, retaining borders and the
+  // author's balance between indentation, padding and direction.
+  HtmlStyle _fitQuote(HtmlStyle style, double limit) {
+    double positive(CssLength? length) {
+      final value = length?.resolve(
+        fontSize: style.resolvedFontSize,
+        rootFontSize: session.rootStyle.resolvedFontSize,
+        percentBase: session.availableWidth,
+      );
+      return value != null && value > 0 ? value : 0;
+    }
+
+    final total =
+        positive(style.margin?.left) +
+        positive(style.margin?.right) +
+        positive(style.padding?.left) +
+        positive(style.padding?.right);
+    if (total <= limit) return style;
+    CssLength? fit(CssLength? value) {
+      final space = positive(value);
+      return space == 0
+          ? value
+          : CssLength(space / total * limit, CssLengthUnit.px);
+    }
+
+    CssEdges? fitEdges(CssEdges? edges) => edges == null
+        ? null
+        : CssEdges(left: fit(edges.left), right: fit(edges.right));
+    return style.merge(
+      HtmlStyle(
+        margin: fitEdges(style.margin),
+        padding: fitEdges(style.padding),
+      ),
+    );
+  }
+
+  List<HtmlBuildResult> _buildBlock(
     dom.Element element,
     HtmlRenderContext ctx,
   ) {
@@ -483,7 +554,7 @@ class BlockFlow {
 
     // Without floats (noteFloats would have switched to a float flow),
     // `clear` changes nothing.
-    for (final result in joinMixedInlineBlocks(results)) {
+    for (final result in joinMixedInlineBlocks(results, containerStyle)) {
       switch (result) {
         case InlineResult():
           // Whitespace between columns (source newlines), or an empty

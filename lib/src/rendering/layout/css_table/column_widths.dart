@@ -100,6 +100,7 @@ class CssTableColumnMeasure {
   /// Creates a measure; usually computed by [measureCssTableColumns].
   CssTableColumnMeasure({
     this.min = 0,
+    this.singleCellMin,
     this.softMin = 0,
     this.max = 0,
     this.percent,
@@ -109,6 +110,10 @@ class CssTableColumnMeasure {
   /// The column's min-content width: it is never laid out narrower unless
   /// the table cannot fit at all.
   double min;
+
+  /// The minimum before a spanning cell increased it. A long reference
+  /// spanning two columns can wrap while the time and venue below fit.
+  double? singleCellMin;
 
   /// The width the column keeps while the table fits (see
   /// [CssTableCellWidth.softMinContent]); at least [min] in effect.
@@ -213,7 +218,11 @@ List<CssTableColumnMeasure> measureCssTableColumns({
         inner;
     final mins = distributeCssTableWidth(span, cellMin, percentBase: cellMin);
     for (var i = 0; i < span.length; i++) {
-      span[i].min = math.max(span[i].min, mins[i]);
+      final column = span[i];
+      if (mins[i] > column.min) {
+        column.singleCellMin ??= column.min;
+        column.min = mins[i];
+      }
     }
     // Only a spanning cell with a width of its own widens fixed columns
     // beyond their widths by its max-content width; an auto-width cell's
@@ -542,17 +551,12 @@ class CssTableColumnLayout {
 /// narrower than its min-content width; a table with a width is that wide,
 /// but never narrower than its min-content width.
 ///
-/// With [fixedLayout] (`table-layout:fixed` on a table with a width), the
-/// columns come from [hints] and the [firstRow] cells only, and content
-/// does not change them.
-///
 /// When even the minimum widths do not fit [available], the border spacing
 /// shrinks (down to nothing) first, then the columns' soft minimums
 /// (fixed-size images shrink), and then the grid overflows its container
 /// with every column at its min-content width, so a long word is not broken
-/// (as in browsers). With [squeeze] (a table whose author width is wider
-/// than its container) the columns instead narrow below their min-content
-/// widths, in proportion to them, so the table fits.
+/// (as in browsers). [squeeze] can instead narrow columns below their
+/// min-content widths so the table fits.
 CssTableColumnLayout layoutCssTableColumns({
   required List<CssTableColumnMeasure> columns,
   required double available,
@@ -562,7 +566,7 @@ CssTableColumnLayout layoutCssTableColumns({
   double? minWidth,
   double? maxWidth,
   double spacing = 0,
-  bool squeeze = false,
+  CssTableSqueeze squeeze = CssTableSqueeze.none,
 }) {
   final count = columns.length;
   if (count == 0) {
@@ -620,14 +624,13 @@ CssTableColumnLayout layoutCssTableColumns({
     ];
     final sum = mins.fold<double>(0, (total, min) => total + min);
     final fitted = available - usedSpacing * (count + 1);
-    if (squeeze && sum > fitted && sum > 0) {
-      // A table designed wider than its container (a fixed-width desktop
-      // layout on a phone) narrows every column in proportion to its
-      // minimum, breaking words, instead of running off screen.
-      final scale = math.max(0.0, fitted) / sum;
+    if (squeeze != CssTableSqueeze.none && sum > fitted && sum > 0) {
+      final target = math.max(0.0, fitted);
       return CssTableColumnLayout(
         width: available,
-        columns: [for (final min in mins) min * scale],
+        columns: squeeze == CssTableSqueeze.preserveShortColumns
+            ? _fitColumnMinima(columns, mins, target)
+            : [for (final min in mins) min * (target / sum)],
         minContent: minContent,
         spacing: usedSpacing,
       );
@@ -653,6 +656,73 @@ CssTableColumnLayout layoutCssTableColumns({
     ], target),
     minContent: minContent,
     spacing: spacing,
+  );
+}
+
+/// What to do when the column minima exceed the available width.
+enum CssTableSqueeze { none, proportional, preserveShortColumns }
+
+List<double> _fitColumnMinima(
+  List<CssTableColumnMeasure> columns,
+  List<double> minima,
+  double available,
+) {
+  // Give up extra space requested by a colspan before splitting the
+  // shorter words in individual cells. Keep a share for columns that
+  // only have spanning content, so they cannot collapse to zero.
+  if (columns.any((c) => (c.singleCellMin ?? 0) > 0)) {
+    final base = [
+      for (final c in columns)
+        (c.singleCellMin ?? 0) > 0 ? c.singleCellMin! : c.min,
+    ];
+    final required = base.fold<double>(0, (sum, min) => sum + min);
+    if (required >= available) return _shrinkWideColumns(base, available);
+    final extra = minima.fold<double>(0, (sum, min) => sum + min) - required;
+    final fraction = (available - required) / extra;
+    return [
+      for (var i = 0; i < minima.length; i++)
+        base[i] + (minima[i] - base[i]) * fraction,
+    ];
+  }
+  return _shrinkWideColumns(minima, available);
+}
+
+// Keep each short column at its minimum, then share the remainder among
+// the wider ones. A long ID can wrap without splitting "Pay" or a price.
+List<double> _shrinkWideColumns(List<double> minima, double available) {
+  final sorted = minima.toList()..sort();
+  var remaining = available;
+  var cap = 0.0;
+  for (var i = 0; i < sorted.length; i++) {
+    cap = remaining / (sorted.length - i);
+    if (sorted[i] >= cap) break;
+    remaining -= sorted[i];
+  }
+  return [for (final min in minima) math.min(min, cap)];
+}
+
+/// Repairs a fixed grid in fit-to-width mode when its cells need more
+/// room. The first row's [widths] remain the targets wherever possible.
+CssTableColumnLayout fitFixedCssTableColumns({
+  required List<double> widths,
+  required List<CssTableColumnMeasure> measures,
+  required double available,
+  required double spacing,
+}) {
+  return layoutCssTableColumns(
+    columns: [
+      for (var i = 0; i < widths.length; i++)
+        CssTableColumnMeasure(
+          min: measures[i].min,
+          singleCellMin: measures[i].singleCellMin,
+          softMin: measures[i].softMin,
+          max: widths[i],
+        ),
+    ],
+    available: available,
+    width: CssTableWidth.fixed(available),
+    spacing: spacing,
+    squeeze: CssTableSqueeze.preserveShortColumns,
   );
 }
 

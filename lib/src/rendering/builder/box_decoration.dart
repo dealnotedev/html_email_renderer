@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../config/html_image_request.dart';
 import '../../config/html_image_resolver.dart';
+import '../../config/html_render_config.dart';
 import '../../css/css_background_values.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
@@ -339,46 +340,133 @@ class BoxDecorator {
         (style.width?.isCalc == true ||
             style.minWidth?.isCalc == true ||
             style.maxWidth?.isCalc == true);
+    // Percentage padding adds to a content width or cap. Resolve both
+    // against the containing block, before constraining the inner box.
+    final percentContentBox =
+        applyPercentInside && style.boxSizing != CssBoxSizing.borderBox;
+    final sizeWithPadding =
+        percentContentBox &&
+        !isTableCell &&
+        !inline &&
+        !fromContainingBlock &&
+        (style.padding?.left?.hasPercentage == true ||
+            style.padding?.right?.hasPercentage == true) &&
+        (style.width?.isAuto == false ||
+            style.maxWidth?.isAuto == false ||
+            style.minWidth?.isAuto == false);
+    // A minimum on the outside of a fractional box constrains the parent
+    // of the fraction, leaving its content narrower than the minimum.
+    // Resolve the percentage first and clamp that width instead.
+    final clampPercentage =
+        !isTableCell &&
+        !inline &&
+        !fromContainingBlock &&
+        style.width?.unit == CssLengthUnit.percent &&
+        (style.minWidth?.isAuto == false ||
+            style.maxWidth?.hasPercentage == true);
+    // A placeholder with an absolute minimum already clamps width:50%
+    // through InlineMinWidthBox. Resolve a percentage cap or minimum
+    // against the whole line before the placeholder takes any of it.
+    final clampPlaceholder =
+        percentagePlaceholder &&
+        style.minWidth?.isAuto == false &&
+        (style.minWidth?.hasPercentage == true ||
+            style.maxWidth?.hasPercentage == true);
+    final sizeAtLayout =
+        calcSizing || sizeWithPadding || clampPercentage || clampPlaceholder;
     final percentWidth =
         !isTableCell &&
-            !calcSizing &&
+            !sizeAtLayout &&
             style.width?.unit == CssLengthUnit.percent
         ? style.width!.value / 100.0
         : null;
     final declaredWidth = isTableCell || calcSizing
         ? null
         : resolveAbsoluteLength(style.width, fontSize, rootFontSize);
-    final width = declaredWidth == null
+    // A fixed desktop article can sit inside another padded wrapper.
+    // Resolve its width as an upper bound in the containing block so
+    // borders and margins are accounted for at every nesting level.
+    final reflow =
+        declaredWidth != null &&
+        declaredWidth >= 400 &&
+        !sizeAtLayout &&
+        !inline &&
+        !fromContainingBlock &&
+        style.maxWidth?.hasPercentage != true &&
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        _isArticle(style);
+    final width = declaredWidth == null || sizeAtLayout || reflow
         ? null
         : declaredWidth + horizontalBoxExtra;
+    final fitCell =
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        session.cssTables.canWrapCellText;
+    // A block in a narrowed column must fit inside its parent's hit area.
+    // Container still uses the declared size when the column has room.
     final fixedBlockWidth =
-        width != null && width > 0 && !inline && !fromContainingBlock;
-    session.noteFixedWidth(width);
+        width != null &&
+        width > 0 &&
+        !inline &&
+        !fromContainingBlock &&
+        (!fitCell || style.maxWidth?.hasPercentage == true);
     final declaredMaxWidth = calcSizing
         ? null
         : resolveAbsoluteLength(style.maxWidth, fontSize, rootFontSize);
-    final maxWidth = declaredMaxWidth == null
+    final maxWidth = reflow
+        ? math.min(declaredMaxWidth ?? double.infinity, declaredWidth) +
+              horizontalBoxExtra
+        : declaredMaxWidth == null || sizeAtLayout
         ? null
         : declaredMaxWidth + horizontalBoxExtra;
     final declaredMinWidth = calcSizing
         ? null
         : resolveAbsoluteLength(style.minWidth, fontSize, rootFontSize);
-    final minWidth = declaredMinWidth == null
+    final minWidth = declaredMinWidth == null || sizeAtLayout
         ? null
         : declaredMinWidth + horizontalBoxExtra;
-    final declaredHeight = resolveHeight(style.height, style);
+    session.noteFixedWidth(
+      declaredWidth ?? (fitCell && !inline ? declaredMinWidth : null),
+      minWidth: declaredMinWidth,
+      // A percentage cap lets the box shrink with its containing block.
+      // Only the fixed minimum and outer insets are known before layout.
+      maxWidth: reflow || style.maxWidth?.hasPercentage == true
+          ? 0
+          : declaredMaxWidth,
+      extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
+    );
+    // A wrapped cell or action must keep its background and hit area on
+    // every line. Otherwise the next row can cover the second line.
+    final requestedHeight = resolveHeight(style.height, style);
+    final maxHeightRaw = resolveHeight(style.maxHeight, style);
+    final growWithText =
+        requestedHeight != null &&
+        requestedHeight > 0 &&
+        maxHeightRaw == null &&
+        style.overflowHidden != true &&
+        _canGrowWithText(style, requestedHeight);
+    final declaredHeight = growWithText ? null : requestedHeight;
     final height = declaredHeight == null
         ? null
         : declaredHeight + verticalBoxExtra;
     // min/max-height are content-box measurements like width/height: under the
     // default content-box, the padding/border add on top (so `min-height:40px;
     // padding:12px 0` reserves ≥64px), matching the width path above.
-    final minHeightRaw = resolveHeight(style.minHeight, style);
-    final minHeight = minHeightRaw == null
+    final minimum = resolveHeight(style.minHeight, style);
+    final minHeightRaw = growWithText
+        ? math.max(requestedHeight, minimum ?? 0.0)
+        : minimum;
+    final looseHeight =
+        !isTableCell &&
+        !style.isFlexContainer &&
+        content is! Table &&
+        (declaredHeight != null ||
+            minHeightRaw != null ||
+            maxHeightRaw != null);
+    final heightInside = percentContentBox && looseHeight;
+    final minHeight = minHeightRaw == null || heightInside
         ? null
         : minHeightRaw + verticalBoxExtra;
-    final maxHeightRaw = resolveHeight(style.maxHeight, style);
-    final maxHeight = maxHeightRaw == null
+    final maxHeight = maxHeightRaw == null || heightInside
         ? null
         : maxHeightRaw + verticalBoxExtra;
 
@@ -400,7 +488,7 @@ class BoxDecorator {
         outline == null &&
         width == null &&
         percentWidth == null &&
-        !calcSizing &&
+        !sizeAtLayout &&
         minWidth == null &&
         maxWidth == null &&
         height == null &&
@@ -414,19 +502,44 @@ class BoxDecorator {
       return markBorderBox(content);
     }
 
+    // Both sides use the same containing width. Padding sits inside the
+    // fixed edges, so using its local constraints would subtract those
+    // edges first (e.g. 5% of 389px for "5% 11px" in a 400px block).
+    final captureWidth =
+        !fromContainingBlock &&
+        applyPercentInside &&
+        (hasPercentMargin ||
+            (resolvedMargin?.horizontal ?? 0) != 0 ||
+            (fixedPadding?.horizontal ?? 0) != 0 ||
+            borderExtent(style.borders, true) != 0 ||
+            width != null ||
+            percentWidth != null ||
+            sizeAtLayout ||
+            maxWidth != null ||
+            minWidth != null);
+    Widget inner = content;
+    if (heightInside) {
+      final min = minHeightRaw ?? 0.0;
+      final max = math.max(min, maxHeightRaw ?? double.infinity);
+      final fixed = declaredHeight?.clamp(min, max).toDouble();
+      inner = ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: fixed ?? min,
+          maxHeight: fixed ?? max,
+        ),
+        child: CssLooseBlockHeight(child: inner),
+      );
+    }
     Widget child = applyPercentInside
         ? PercentPadding(
             fractions: percentInsets,
             offsets: percentOffsets,
             functions: percentFunctions,
-            fromContainingBlock: fromContainingBlock,
-            child: content,
+            fromContainingBlock: fromContainingBlock || captureWidth,
+            child: inner,
           )
         : content;
-    if (!isTableCell &&
-        !style.isFlexContainer &&
-        content is! Table &&
-        (height != null || minHeight != null || maxHeight != null)) {
+    if (looseHeight && !heightInside) {
       child = CssLooseBlockHeight(child: child);
     }
     // `overflow` other than visible clips the content at the padding box
@@ -449,7 +562,7 @@ class BoxDecorator {
       margin: clipNonuniformBorder || marks ? null : margin,
       padding: containerPadding,
       width: width,
-      height: height,
+      height: heightInside ? null : height,
       decoration: consentDecoration ?? decoration,
       foregroundDecoration: outline == null
           ? null
@@ -508,7 +621,19 @@ class BoxDecorator {
             );
     }
 
-    if (calcSizing) {
+    TextDirection? containingDirection() {
+      final element = session.elementOfStyle(style);
+      return element == null
+          ? style.textDirection
+          : session.cssTables.containerDirectionOf(element, style);
+    }
+
+    if (sizeAtLayout) {
+      CssLength? percentage(CssLength? edge) =>
+          edge?.hasPercentage == true ? edge : null;
+      final direction = sizeWithPadding || clampPercentage
+          ? containingDirection()
+          : null;
       result = CssWidthBox(
         width: style.width,
         minWidth: style.minWidth,
@@ -516,10 +641,27 @@ class BoxDecorator {
         fontSize: fontSize,
         rootFontSize: rootFontSize,
         extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
+        percentagePadding: sizeWithPadding
+            ? PercentMathSides(
+                left: percentage(style.padding?.left),
+                right: percentage(style.padding?.right),
+                fontSize: fontSize,
+                rootFontSize: rootFontSize,
+              )
+            : null,
         shrinkWrap: inline,
         alignment: inline
             ? Alignment.topLeft
-            : blockAlignment(style, useTextAlign: false),
+            : blockAlignment(
+                style,
+                useTextAlign: sizeWithPadding && declaredWidth != null,
+                direction: direction,
+              ),
+        overflowAlignment: !sizeWithPadding && !clampPercentage
+            ? null
+            : direction == TextDirection.rtl
+            ? Alignment.topRight
+            : Alignment.topLeft,
         child: result,
       );
     }
@@ -583,10 +725,6 @@ class BoxDecorator {
     // within its containing block. A narrower parent constrains the space
     // available in the flow, but can still show the child's overflow.
     if (fixedBlockWidth) {
-      final element = session.elementOfStyle(style);
-      final direction = element == null
-          ? style.textDirection
-          : session.cssTables.containerDirectionOf(element, style);
       result = CssWidthBox(
         width: style.width,
         minWidth: style.minWidth,
@@ -595,7 +733,7 @@ class BoxDecorator {
         rootFontSize: rootFontSize,
         extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
         alignment: blockAlignment(style, useTextAlign: true),
-        overflowAlignment: direction == TextDirection.rtl
+        overflowAlignment: containingDirection() == TextDirection.rtl
             ? Alignment.topRight
             : Alignment.topLeft,
         child: result,
@@ -603,13 +741,14 @@ class BoxDecorator {
       // The containing block supplies the base for percentage margins.
       if (hasPercentMargin) result = percentMargin(result);
     } else if ((width != null || maxWidth != null) && !inline) {
-      // A max-width or a zero-width box still needs space to align in.
+      // A cap on auto width leaves spare room on the end side. Only
+      // auto margins or a legacy alignment hint move the block itself.
+      final capped = maxWidth != null && width == null && percentWidth == null;
       result = Align(
         alignment: blockAlignment(
           style,
-          useTextAlign: percentWidth == null,
-          centerByMaxWidth:
-              maxWidth != null && width == null && percentWidth == null,
+          useTextAlign: !capped && percentWidth == null,
+          direction: capped ? containingDirection() : null,
         ),
         heightFactor: 1.0,
         child: result,
@@ -624,7 +763,42 @@ class BoxDecorator {
     }
     // Its flow paints a box with an outline after the boxes around it.
     if (outline != null && !inline) result = CssOutlineLayer(child: result);
-    return result;
+    return captureWidth ? CssContainingBlock(child: result) : result;
+  }
+
+  bool _isArticle(HtmlStyle style) {
+    if (style.display != CssDisplay.block ||
+        style.float != null ||
+        style.height?.isAuto == false ||
+        style.overflowHidden == true) {
+      return false;
+    }
+    final element = session.elementOfStyle(style);
+    if (element == null || element.localName == 'a') return false;
+    final facts = session.facts.of(element, style);
+    return !facts.hasPositioned && facts.hasProse;
+  }
+
+  bool _canGrowWithText(HtmlStyle style, double height) {
+    if (style.display != CssDisplay.block &&
+        style.display != CssDisplay.inlineBlock) {
+      return false;
+    }
+    final element = session.elementOfStyle(style);
+    if (element == null) return false;
+    // A mobile rule can turn a cell into a block, leaving a one-line
+    // height even when the enlarged text wraps. Preserve tiny spacers.
+    // Keep the minimum-height behaviour of a native table cell.
+    final fit = session.config.overflow == HtmlOverflowStrategy.fitToWidth;
+    final cell = element.localName == 'td' || element.localName == 'th';
+    if (cell || (fit && element.localName == 'p')) {
+      final facts = session.facts.of(element, style);
+      return facts.hasVisibleText &&
+          (facts.hasLink || (cell && fit && height >= style.resolvedFontSize));
+    }
+    return element.localName == 'a' &&
+        element.attributes.containsKey('href') &&
+        session.linkTextOf(element, style).isNotEmpty;
   }
 
   /// The provider a blocked remote background [url] of the box styled
@@ -704,7 +878,7 @@ class BoxDecorator {
   static Alignment blockAlignment(
     HtmlStyle style, {
     bool useTextAlign = true,
-    bool centerByMaxWidth = false,
+    TextDirection? direction,
   }) {
     final leftAuto = style.margin?.left?.isAuto ?? false;
     final rightAuto = style.margin?.right?.isAuto ?? false;
@@ -717,7 +891,10 @@ class BoxDecorator {
     final align = style.blockAlign ?? (useTextAlign ? style.textAlign : null);
     if (align == TextAlign.center) return Alignment.topCenter;
     if (align == TextAlign.right) return Alignment.topRight;
-    return centerByMaxWidth ? Alignment.topCenter : Alignment.topLeft;
+    if (align == TextAlign.left) return Alignment.topLeft;
+    return direction == TextDirection.rtl
+        ? Alignment.topRight
+        : Alignment.topLeft;
   }
 }
 

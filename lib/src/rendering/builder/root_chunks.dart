@@ -7,8 +7,8 @@
 /// wrap every chunk inside it, its top edge on its first chunk and its
 /// bottom edge on its last. A frame's children are ignorable nodes,
 /// block-level elements and runs of inline-level content; each run of
-/// inline content and each block child is a *leaf*, and a block child that
-/// is itself a frame with at least two significant children is expanded.
+/// inline content and each block child is a *leaf*. A child frame that
+/// leads to at least two leaves is expanded, even through wrappers.
 ///
 /// A chunk is built exactly as the whole message would build that leaf:
 /// the same nodes, the same inherited style and box nesting, flowed with
@@ -109,6 +109,9 @@ final class HtmlChunkFrame {
   /// See [firstChunk].
   int lastChunk = -1;
 
+  /// The slot in the parent's items, assigned while numbering the plan.
+  int _slot = 0;
+
   /// The frames from the body down to this one.
   late final List<HtmlChunkFrame> path = [...?parent?.path, this];
 
@@ -124,7 +127,7 @@ final class HtmlChunkFrame {
 /// flowed together. Internal.
 @internal
 final class HtmlChunkLeaf {
-  HtmlChunkLeaf._(this.frame, this.nodes, {required this.afterContent});
+  HtmlChunkLeaf._(this.frame, this.nodes, this._slot);
 
   /// The deepest frame around the leaf.
   final HtmlChunkFrame frame;
@@ -132,9 +135,8 @@ final class HtmlChunkLeaf {
   /// The DOM nodes of the leaf, in order.
   final List<dom.Node> nodes;
 
-  /// Whether an item of [frame] comes before it (its paragraphs do not
-  /// start the frame's first line).
-  final bool afterContent;
+  /// The slot in the frame's items. Only slot zero can start its first line.
+  final int _slot;
 
   /// A rough size of the leaf's content, for extent estimates: characters
   /// of text, plus a few for each element.
@@ -248,10 +250,10 @@ final class HtmlRootChunkPlan {
     if (facts.hasPositioned) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.positioned);
     }
-    final planner = _Planner(session);
-    if (planner.hasNegativeMargin(body, style)) {
+    if (facts.hasNegativeVerticalMargin) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.negativeMargin);
     }
+    final planner = _Planner(session);
     if (!planner.isFrame(body, style, isBody: true)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.notAFrame);
     }
@@ -302,38 +304,10 @@ class _Planner {
 
   final BuildSession session;
 
-  /// Whether a box of [element]'s rendered subtree (computed [style]) has a
-  /// negative vertical margin.
-  bool hasNegativeMargin(dom.Element element, HtmlStyle style) {
-    final resolver = session.resolver;
-    final rootFontSize = session.rootStyle.resolvedFontSize;
-    bool negative(CssLength? length, HtmlStyle style) {
-      if (length == null || length.isAuto) return false;
-      if (length.hasPercentage) return length.value < 0;
-      final px = length.resolve(
-        fontSize: style.resolvedFontSize,
-        rootFontSize: rootFontSize,
-        fallback: 0,
-      );
-      return px != null && px < 0;
-    }
-
-    final pending = <(dom.Element, HtmlStyle)>[(element, style)];
-    while (pending.isNotEmpty) {
-      final (current, currentStyle) = pending.removeLast();
-      if (currentStyle.display == CssDisplay.none) continue;
-      final margin = currentStyle.margin;
-      if (negative(margin?.top, currentStyle) ||
-          negative(margin?.bottom, currentStyle)) {
-        return true;
-      }
-      final inherited = currentStyle.inheritedOnly();
-      for (final child in current.children) {
-        pending.add((child, resolver.resolve(child, inherited)));
-      }
-    }
-    return false;
-  }
+  // Even a zero height can let ink overflow into the next block. A calc()
+  // length also stores zero in its numeric field until it is resolved.
+  static bool _hasHeight(HtmlStyle style) =>
+      style.height != null && !style.height!.isAuto;
 
   /// Whether [element] (computed [style]) is a frame: a block container in
   /// normal flow, built by the generic block path, whose box can be cut
@@ -387,11 +361,12 @@ class _Planner {
     }
     final opacity = style.opacity;
     if (opacity != null && opacity != 1) return false;
-    bool autoLength(CssLength? length) =>
-        length == null || length.isAuto || length.value == 0;
-    if (!autoLength(style.height) ||
-        !autoLength(style.minHeight) ||
-        style.maxHeight != null && !style.maxHeight!.isAuto) {
+    final minHeight = style.minHeight;
+    if (_hasHeight(style) ||
+        (minHeight != null &&
+            !minHeight.isAuto &&
+            (minHeight.isCalc || minHeight.value != 0)) ||
+        (style.maxHeight != null && !style.maxHeight!.isAuto)) {
       return false;
     }
     if ((style.borderRadius ?? 0) != 0 ||
@@ -475,7 +450,10 @@ class _Planner {
             }
             inline.add(node);
         }
-      } else if (node is dom.Text && !isCollapsibleWhitespaceOnly(node.text)) {
+      } else if (node is dom.Text &&
+          (inherited.preservesWhitespace ||
+              (inherited.preservesNewlines && node.text.contains('\n')) ||
+              !isCollapsibleWhitespaceOnly(node.text))) {
         if (inline.isEmpty) {
           inline.addAll(ignorable);
           ignorable = <dom.Node>[];
@@ -504,8 +482,9 @@ class _Planner {
           !isFrame(element, style)) {
         continue;
       }
-      final significant = element.nodes.where(_significant).length;
-      if (significant < 2) continue;
+      // A newsletter may have several nested single-child containers
+      // around its cards. Follow those blocks but stop at plain text.
+      if (!session.facts.of(element, style).hasBlockChild) continue;
       final child = HtmlChunkFrame._(
         element,
         style,
@@ -515,7 +494,10 @@ class _Planner {
         shares: !session.blocks.establishesFormattingContext(element),
         rootFontSize: frame.rootFontSize,
       );
-      if (!expand(child) || child.items.length < 2) continue;
+      if (!expand(child)) continue;
+      if (child.items.length == 1 && child.items.single is! HtmlChunkFrame) {
+        continue;
+      }
       // The white space, comments and hidden elements around the frame
       // build nothing: they go to the run before it (or are left out).
       final around = [
@@ -528,76 +510,63 @@ class _Planner {
       }
       items[i] = _Sub(child);
     }
-    _mergeUnsafeBoundaries(items);
-    for (final item in items) {
-      frame.items.add(switch (item) {
-        _Run() => item,
-        _Sub(:final frame) => frame,
-      });
-    }
+    _mergeUnsafeBoundaries(items, frame);
     return true;
   }
-
-  static bool _significant(dom.Node node) =>
-      node is dom.Element ||
-      (node is dom.Text && !isCollapsibleWhitespaceOnly(node.text));
 
   /// Merges the runs whose boundary is not safe: a box that paints outside
   /// itself (a shadow or an outline) or has a fixed height on either side.
   /// A child frame next to such a run is built as one leaf instead.
-  void _mergeUnsafeBoundaries(List<_Item> items) {
+  void _mergeUnsafeBoundaries(List<_Item> items, HtmlChunkFrame frame) {
     bool unsafe(_Item item) {
       if (item is! _Run || !item.block) return false;
       final style = item.style!;
       return (style.boxShadows?.isNotEmpty ?? false) ||
           (style.outline?.isVisible ?? false) ||
-          (style.height != null &&
-              !style.height!.isAuto &&
-              style.height!.value != 0);
+          _hasHeight(style);
     }
 
+    // Test each original boundary once. Grow the combined run in place
+    // instead of copying its entire prefix and shifting the remaining list.
+    bool join(_Item a, _Item b) =>
+        !(a is _Run && a.fold) &&
+        !(b is _Run && b.fold) &&
+        (unsafe(a) || unsafe(b));
+
     var i = 0;
-    while (i + 1 < items.length) {
-      final a = items[i];
-      final b = items[i + 1];
-      if ((a is _Run && a.fold) ||
-          (b is _Run && b.fold) ||
-          (!unsafe(a) && !unsafe(b))) {
-        i++;
+    while (i < items.length) {
+      final first = items[i++];
+      if (i == items.length || !join(first, items[i])) {
+        frame.items.add(first is _Sub ? first.frame : first);
         continue;
       }
-      List<dom.Node> nodesOf(_Item item) => switch (item) {
-        _Run(:final nodes) => nodes,
-        _Sub(:final frame) => [frame.element],
+      final combined = switch (first) {
+        _Run() => first.nodes,
+        _Sub() => <dom.Node>[first.frame.element],
       };
-      items[i] = _Run(
-        [...nodesOf(a), ...nodesOf(b)],
-        element: switch (b) {
-          _Run(:final element) => element,
-          _Sub(:final frame) => frame.element,
-        },
-        style: switch (b) {
-          _Run(:final style) => style,
-          _Sub(:final frame) => frame.style,
-        },
-      );
-      items.removeAt(i + 1);
+      do {
+        switch (items[i++]) {
+          case _Run(:final nodes):
+            combined.addAll(nodes);
+          case _Sub(:final frame):
+            combined.add(frame.element);
+        }
+      } while (i < items.length && join(items[i - 1], items[i]));
+      frame.items.add(_Run(combined));
     }
   }
 
   /// Numbers the leaves of [frame] in document order.
   void number(HtmlChunkFrame frame, List<HtmlChunkLeaf> leaves) {
     frame.firstChunk = leaves.length;
-    final items = List.of(frame.items);
-    frame.items.clear();
-    for (var k = 0; k < items.length; k++) {
-      final item = items[k];
+    for (var k = 0; k < frame.items.length; k++) {
+      final item = frame.items[k];
       if (item is HtmlChunkFrame) {
+        item._slot = k;
         number(item, leaves);
-        frame.items.add(item);
       } else if (item is _Run) {
-        frame.items.add(leaves.length);
-        leaves.add(HtmlChunkLeaf._(frame, item.nodes, afterContent: k > 0));
+        frame.items[k] = leaves.length;
+        leaves.add(HtmlChunkLeaf._(frame, item.nodes, k));
       }
     }
     frame.lastChunk = leaves.length - 1;
@@ -644,6 +613,10 @@ class HtmlRootChunkBuilder {
 
   /// Called after a leaf was built (its widgets made), with its index.
   void Function(int index)? onLeafBuilt;
+
+  /// Substitutes content at the failing leaf, even when it was requested
+  /// only to measure the gap before another chunk.
+  Widget Function(int index, Object error, StackTrace stack)? onLeafError;
 
   /// The leaves built so far (counting rebuilds after a release).
   int leafBuilds = 0;
@@ -692,7 +665,7 @@ class HtmlRootChunkBuilder {
       final flowed = _flow(
         nest(0),
         leaf.frame.style,
-        afterContent: leaf.afterContent,
+        afterContent: leaf._slot > 0,
       );
       fragments?.finish(_column(flowed.children));
       state
@@ -702,6 +675,15 @@ class HtmlRootChunkBuilder {
         ..empty = flowed.run.isEmpty
         ..leading = flowed.run.leading
         ..trailing = flowed.run.trailing;
+    } catch (error, stack) {
+      final fallback = onLeafError;
+      if (fallback == null) rethrow;
+      state
+        ..children = [fallback(index, error, stack)]
+        ..measured = true
+        ..empty = false
+        ..leading = HtmlCollapsedMargin.zero
+        ..trailing = HtmlCollapsedMargin.zero;
     } finally {
       session.fragmentTargets = documentFragments;
       // The recognizers belong to the leaf, not to the session's list.
@@ -772,7 +754,7 @@ class HtmlRootChunkBuilder {
       out.flushColumns();
     }
 
-    for (final result in joinMixedInlineBlocks(results)) {
+    for (final result in joinMixedInlineBlocks(results, containerStyle)) {
       switch (result) {
         case InlineResult():
           if (empty(result) && out.hasColumns && buffer.isEmpty) break;
@@ -812,42 +794,37 @@ class HtmlRootChunkBuilder {
     _ => throw StateError('not an item'),
   };
 
-  /// The leading margin of [frame]'s run and whether the run is empty
-  /// (every item collapses through).
-  (HtmlCollapsedMargin, bool) _frameLeading(HtmlChunkFrame frame) {
-    var acc = HtmlCollapsedMargin.zero;
-    for (final item in frame.items) {
-      final m = _margins(item);
-      if (m.through) {
-        acc = acc.collapseWith(m.top);
-      } else {
-        return (acc.collapseWith(m.top), false);
+  /// Read both edges together. In a chain of single-child wrappers, separate
+  /// leading and trailing walks would visit the same subtree twice per level.
+  _ItemMargins _innerMargins(HtmlChunkFrame frame) {
+    var top = HtmlCollapsedMargin.zero;
+    for (var i = 0; i < frame.items.length; i++) {
+      final first = _margins(frame.items[i]);
+      top = top.collapseWith(first.top);
+      if (first.through) continue;
+      var bottom = HtmlCollapsedMargin.zero;
+      for (var j = frame.items.length - 1; j > i; j--) {
+        final last = _margins(frame.items[j]);
+        bottom = last.bottom.collapseWith(bottom);
+        if (!last.through) return (through: false, top: top, bottom: bottom);
       }
+      return (
+        through: false,
+        top: top,
+        bottom: first.bottom.collapseWith(bottom),
+      );
     }
-    return (acc, true);
-  }
-
-  /// The trailing margin of [frame]'s run, or null when the run is empty.
-  HtmlCollapsedMargin? _frameTrailing(HtmlChunkFrame frame) {
-    var acc = HtmlCollapsedMargin.zero;
-    for (final item in frame.items.reversed) {
-      final m = _margins(item);
-      if (m.through) {
-        acc = acc.collapseWith(m.bottom);
-      } else {
-        return m.bottom.collapseWith(acc);
-      }
-    }
-    return null;
+    return (through: true, top: top, bottom: top);
   }
 
   /// The margins [frame]'s block reports to its parent's flow, as
   /// `BlockFlow.flowBlock` computes them.
   _ItemMargins _frameMargins(HtmlChunkFrame frame) {
-    final trailing = _frameTrailing(frame);
+    final (through: empty, top: leading, bottom: trailing) = _innerMargins(
+      frame,
+    );
     final own = frame.own;
-    if (trailing == null) {
-      final (leading, _) = _frameLeading(frame);
+    if (empty) {
       if (frame.shares && canCollapseThrough(frame.style)) {
         final margin = own.top
             .collapseWith(own.bottom)
@@ -861,7 +838,6 @@ class HtmlRootChunkBuilder {
         bottom: own.bottom,
       );
     }
-    final (leading, _) = _frameLeading(frame);
     return (
       through: false,
       top: frame._passTop ? own.top.collapseWith(frame._out(leading)) : own.top,
@@ -874,22 +850,15 @@ class HtmlRootChunkBuilder {
   /// The collapsed margin placed before chunk [index] in the flow of the
   /// deepest frame it shares with chunk `index - 1`; null when there is
   /// none (it is that frame's first placement, or it collapses through).
-  HtmlCollapsedMargin? gapBefore(int index) {
+  HtmlCollapsedMargin? _gapBefore(int index, int c) {
     if (index == 0) return null;
     final path = plan.leaves[index].frame.path;
-    final previous = plan.leaves[index - 1].frame.path;
-    var c = 0;
-    while (c + 1 < path.length &&
-        c + 1 < previous.length &&
-        identical(path[c + 1], previous[c + 1])) {
-      c++;
-    }
     final common = path[c];
     final Object y = c + 1 < path.length ? path[c + 1] : index;
     final my = _margins(y);
     if (my.through) return null;
     var acc = my.top;
-    final at = common.items.indexOf(y);
+    final at = y is HtmlChunkFrame ? y._slot : plan.leaves[index]._slot;
     for (var k = at - 1; k >= 0; k--) {
       final m = _margins(common.items[k]);
       if (m.through) {
@@ -1011,7 +980,8 @@ class HtmlRootChunkBuilder {
     if (top && bottom) return style;
     bool drawn(CssBorderSide? side) =>
         side != null && side.width > 0 && !side.style.isNone;
-    bool spaced(CssLength? length) => length != null && length.value != 0;
+    bool spaced(CssLength? length) =>
+        length != null && (length.isCalc || length.value != 0);
     final padding = style.padding;
     final borders = style.borders;
     final cutTop = !top && (spaced(padding?.top) || drawn(borders?.top));
@@ -1066,7 +1036,7 @@ class HtmlRootChunkBuilder {
         c++;
       }
     }
-    final gap = gapBefore(index);
+    final gap = _gapBefore(index, c);
     Widget content = _column(
       state.children!.isEmpty ? const [SizedBox.shrink()] : state.children!,
     );
@@ -1084,8 +1054,9 @@ class HtmlRootChunkBuilder {
       HtmlCollapsedMargin outsideTop = HtmlCollapsedMargin.zero;
       HtmlCollapsedMargin outsideBottom = HtmlCollapsedMargin.zero;
       if (opens || closes) {
-        final (leading, empty) = _frameLeading(frame);
-        final trailing = empty ? leading : _frameTrailing(frame)!;
+        final (through: empty, top: leading, bottom: trailing) = _innerMargins(
+          frame,
+        );
         final own = frame.own;
         if (frame.isBody) {
           // `TreeWalk.buildRoot`: the margins that pass the body's edges
@@ -1162,6 +1133,12 @@ class HtmlRootChunkBuilder {
             resets: {if (fill != null) 'background-color'},
           ),
         );
+      }
+      // A cut can copy the frame's style. Keep its element available
+      // when resolving the containing direction for a width constraint.
+      if (!identical(boxStyle, frame.style) &&
+          (boxStyle.maxWidth != null || boxStyle.width != null)) {
+        session.noteStyleElement(boxStyle, frame.element);
       }
       content = session.boxes.decorate(
         content,

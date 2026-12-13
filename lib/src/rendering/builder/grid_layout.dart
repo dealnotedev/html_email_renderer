@@ -129,83 +129,97 @@ class GridLayout {
     return slash < 0 ? null : template.substring(slash + 1);
   }
 
-  /// The column tracks of [value], or null for a list this layout does not
-  /// model.
+  static const _maxTracks = 100;
+
+  /// A single track breadth. A minmax() argument can be a breadth but
+  /// cannot contain another minmax() or a list of repeated tracks.
+  _Track? _breadth(CssComponentValue component, HtmlStyle style) {
+    if (component is CssDimensionToken &&
+        cssEqualsIgnoreCase(component.unit, 'fr')) {
+      if (!component.value.isFinite || component.value < 0) return null;
+      return _Track.flex(component.value);
+    }
+    if (component is CssIdentToken) {
+      return switch (CssValues.ident(component)) {
+        'auto' || 'min-content' || 'max-content' => const _Track.auto(),
+        _ => null,
+      };
+    }
+    final length = CssValues.length(component, negative: false);
+    if (length == null || length.isAuto) return null;
+    if (length.unit == CssLengthUnit.percent) {
+      return _Track.percent(length.value);
+    }
+    if (length.hasPercentage) return null;
+    final px = length.resolve(
+      fontSize: style.resolvedFontSize,
+      rootFontSize: session.rootStyle.resolvedFontSize,
+    );
+    if (px == null || !px.isFinite) return null;
+    return _Track.fixed(math.max(0, px));
+  }
+
+  _Track? _track(CssComponentValue component, HtmlStyle style) {
+    if (component is CssFunction) {
+      switch (cssAsciiLowerCase(component.name)) {
+        case 'minmax':
+          final arguments = CssValues.splitCommas(component.arguments);
+          if (arguments.length != 2 ||
+              arguments.first.length != 1 ||
+              arguments.last.length != 1) {
+            return null;
+          }
+          final min = _breadth(arguments.first.single, style);
+          final max = _breadth(arguments.last.single, style);
+          if (min == null || min.fr != null || max == null) return null;
+          // The max decides, except that an auto or content max uses the min.
+          return max.px == null && max.percent == null && max.fr == null
+              ? min
+              : max;
+        case 'fit-content':
+          return const _Track.auto();
+      }
+    }
+    return _breadth(component, style);
+  }
+
+  /// Only the top-level list accepts repeat(). Parse each pattern once,
+  /// including its line names, and bound the expanded size before copying.
   List<_Track>? _tracks(String value, HtmlStyle style) {
     final tracks = <_Track>[];
-    bool add(CssComponentValue component) {
-      if (component is CssSimpleBlock) return true; // [line names]
-      if (component is CssDimensionToken &&
-          cssEqualsIgnoreCase(component.unit, 'fr')) {
-        if (!component.value.isFinite || component.value < 0) return false;
-        tracks.add(_Track.flex(component.value));
-        return true;
+    bool addTrack(CssComponentValue component) {
+      if (component is CssSimpleBlock) {
+        return component.open == CssTokenType.leftBracket; // [line names]
       }
-      if (component is CssIdentToken) {
-        switch (CssValues.ident(component)) {
-          case 'auto' || 'min-content' || 'max-content':
-            tracks.add(const _Track.auto());
-            return true;
-        }
-        return false;
-      }
-      if (component is CssFunction) {
-        final name = cssAsciiLowerCase(component.name);
-        final arguments = CssValues.splitCommas(component.arguments);
-        switch (name) {
-          case 'repeat' when arguments.length == 2:
-            final count = arguments.first.length == 1
-                ? CssValues.number(arguments.first.single)
-                : null;
-            if (count == null || count < 1 || count > 100) return false;
-            for (var i = 0; i < count.floor(); i++) {
-              for (final repeated in arguments.last) {
-                if (!add(repeated)) return false;
-              }
-            }
-            return true;
-          case 'minmax' when arguments.length == 2:
-            final max = arguments.last;
-            if (max.length != 1) return false;
-            final before = tracks.length;
-            if (!add(max.single)) return false;
-            // `minmax(0, 1fr)`, `minmax(200px, 1fr)`: the max decides,
-            // except that an auto or content max is the min's size.
-            if (tracks.length == before + 1 &&
-                tracks.last.px == null &&
-                tracks.last.percent == null &&
-                tracks.last.fr == null &&
-                arguments.first.length == 1) {
-              tracks.removeLast();
-              if (!add(arguments.first.single)) {
-                tracks.add(const _Track.auto());
-              }
-            }
-            return true;
-          case 'fit-content':
-            tracks.add(const _Track.auto());
-            return true;
-        }
-      }
-      final length = CssValues.length(component, negative: false);
-      if (length == null || length.isAuto) return false;
-      if (length.unit == CssLengthUnit.percent) {
-        tracks.add(_Track.percent(length.value));
-        return true;
-      }
-      if (length.hasPercentage) return false;
-      final px = length.resolve(
-        fontSize: style.resolvedFontSize,
-        rootFontSize: session.rootStyle.resolvedFontSize,
-      );
-      if (px == null || !px.isFinite) return false;
-      tracks.add(_Track.fixed(math.max(0, px)));
+      if (tracks.length >= _maxTracks) return false;
+      final track = _track(component, style);
+      if (track == null) return false;
+      tracks.add(track);
       return true;
     }
 
     for (final component in CssValues.words(value)) {
-      if (!add(component)) return null;
-      if (tracks.length > 100) return null;
+      if (component is! CssFunction ||
+          !cssEqualsIgnoreCase(component.name, 'repeat')) {
+        if (!addTrack(component)) return null;
+        continue;
+      }
+      final arguments = CssValues.splitCommas(component.arguments);
+      if (arguments.length != 2 || arguments.first.length != 1) return null;
+      final count = CssValues.number(arguments.first.single, min: 1);
+      final start = tracks.length;
+      if (count == null || count > _maxTracks - start || count % 1 != 0) {
+        return null;
+      }
+      for (final track in arguments.last) {
+        if (!addTrack(track)) return null;
+      }
+      final length = tracks.length - start;
+      if (length == 0 || length * count > _maxTracks - start) return null;
+      final pattern = tracks.sublist(start);
+      for (var i = 1; i < count; i++) {
+        tracks.addAll(pattern);
+      }
     }
     return tracks;
   }

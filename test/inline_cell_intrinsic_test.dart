@@ -59,6 +59,31 @@ class _Handler extends HtmlElementHandler {
 }
 
 void main() {
+  testWidgets('a fitted fixed table accepts a LayoutBuilder in a cell', (
+    tester,
+  ) async {
+    final key = UniqueKey();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SingleChildScrollView(
+          child: HtmlEmailView(
+            html:
+                '<table style="table-layout:fixed;width:100%">'
+                '<tr><td><probe></probe></td><td>Order</td></tr></table>',
+            config: HtmlRenderConfig(
+              overflow: HtmlOverflowStrategy.fitToWidth,
+              handlers: [_Handler(_Calls(), key, layoutBuilder: true)],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byKey(key)), const Size(24, 24));
+  });
+
   for (final depth in [1, 16]) {
     testWidgets(
       'inline cell content avoids intrinsic leaf probes at depth $depth',

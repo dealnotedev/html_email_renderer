@@ -138,10 +138,19 @@ Hello</td></tr></table></td></tr></table>''').insets,
     );
   });
 
-  test('centered max-width container contributes outer free space', () {
+  test('a max-width cap alone leaves the extra room on the end side', () {
     expect(
       estimate('''
 <div style="max-width:200px;padding:10px;box-sizing:border-box">Hello</div>
+''').insets,
+      const EdgeInsets.fromLTRB(10, 10, 170, 10),
+    );
+  });
+
+  test('centered max-width container contributes outer free space', () {
+    expect(
+      estimate('''
+<div style="max-width:200px;margin:0 auto;padding:10px;box-sizing:border-box">Hello</div>
 ''').insets,
       const EdgeInsets.fromLTRB(90, 10, 90, 10),
     );

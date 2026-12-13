@@ -44,7 +44,7 @@ import 'tree_walk.dart';
 ///
 /// State that changes while the tree is built is limited to:
 /// - outputs that only accumulate ([recognizers], [maxDeclaredFixedWidth],
-///   [readsAvailableWidth]);
+///   [readsAvailableWidth], [tableGridSlotsUsed]);
 /// - memo tables whose entries never depend on build order (resolved
 ///   contexts, subtree and ancestor facts, author declarations);
 /// - the scoped box-nesting counter, changed only through [nestBox], which
@@ -79,6 +79,10 @@ class BuildSession {
 
   /// The Flutter context the document is built in.
   final BuildContext buildContext;
+
+  /// The pixel grid the first collapsed table used, or null while every
+  /// built chunk is independent of border snapping.
+  double? collapsedBorderDensity;
 
   /// The document's root (initial) style.
   final HtmlStyle rootStyle;
@@ -378,10 +382,21 @@ class BuildSession {
   /// like text directly in the box.
   int? lineClamp;
 
-  /// Records a declared fixed width for the fit-to-width hint.
-  void noteFixedWidth(double? px) {
-    if (px != null && px.isFinite && px > maxDeclaredFixedWidth) {
-      maxDeclaredFixedWidth = px;
+  /// Records a declared width after CSS limits for the fit-to-width hint.
+  /// The minimum wins a conflict with the maximum. [extra] is the space
+  /// outside the measured width (margins and content-box insets).
+  void noteFixedWidth(
+    double? px, {
+    double? minWidth,
+    double? maxWidth,
+    double extra = 0,
+  }) {
+    if (px == null || !px.isFinite) return;
+    if (maxWidth != null && px > maxWidth) px = maxWidth;
+    if (minWidth != null && px < minWidth) px = minWidth;
+    final total = px + extra;
+    if (total.isFinite && total > maxDeclaredFixedWidth) {
+      maxDeclaredFixedWidth = total;
     }
   }
 
@@ -426,6 +441,14 @@ class BuildSession {
     }
   }
 
+  // --- Table grid budget ---
+
+  /// Total slots reserved by tables in this build, including empty gaps.
+  int tableGridSlotsUsed = 0;
+
+  /// Whether any grid had to stack its cells to stay within the limits.
+  bool tableGridLimitExceeded = false;
+
   // --- Modules ---
 
   /// Recursion over the DOM and dispatch to handlers or display types.
@@ -463,6 +486,19 @@ class BuildSession {
 
   /// Per-element facts about subtrees and ancestors, computed once.
   late final SubtreeFacts facts = SubtreeFacts(this);
+
+  /// Enough running text to favour wrapping over scaling a whole template.
+  /// A banner, a spacer and the article itself can be sibling tables. Use
+  /// the same decision for all of them, including in a chunked reader.
+  late final bool hasMessageProse = _hasMessageProse();
+
+  bool _hasMessageProse() {
+    final body = documentRoot;
+    if (body == null) return false;
+    final parent = resolver.documentParentStyle(body);
+    final style = resolver.resolve(body, parent.inheritedOnly());
+    return facts.of(body, style).hasProse;
+  }
 
   /// Quoted sections folded behind toggles (`HtmlRenderConfig.quotedText`);
   /// null when nothing folds (no view's fold host, or no `quotedText`).

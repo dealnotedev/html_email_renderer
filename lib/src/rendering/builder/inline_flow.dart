@@ -1314,11 +1314,13 @@ class InlineFlow {
     return value != null && value != 'inherit' && value != 'unset';
   }
 
-  /// A `display:inline-block` element without a handler.
+  /// Builds an inline block. [wrapBox] makes its border box a link, even
+  /// when a percentage column is built later as an inline placeholder.
   List<HtmlBuildResult> buildInlineBlock(
     dom.Element element,
-    HtmlRenderContext ctx,
-  ) {
+    HtmlRenderContext ctx, {
+    Widget Function(Widget box)? wrapBox,
+  }) {
     final walk = session.walk;
     final blocks = session.blocks;
     final boxes = session.boxes;
@@ -1330,6 +1332,23 @@ class InlineFlow {
       }
       return [InlineResult(inlineFromResults(results, ctx))];
     }
+
+    Widget decorate(
+      Widget child,
+      HtmlStyle style, {
+      bool percentagePlaceholder = false,
+    }) {
+      Widget build() => boxes.decorateBox(
+        child,
+        style,
+        inline: true,
+        percentagePlaceholder: percentagePlaceholder,
+      );
+      return wrapBox == null
+          ? build()
+          : wrapBox(session.withLinkHitArea(build));
+    }
+
     // Flows inline but keeps its box (width/height/padding/background).
     final results = session.nestBox(
       () => walk.buildChildNodes(element, ctx.childInherited),
@@ -1350,10 +1369,9 @@ class InlineFlow {
           CssIntrinsicWidth(
             sizes: sizes,
             block: false,
-            child: boxes.decorate(
+            child: decorate(
               blocks.flow(results, ctx.style),
               CssIntrinsicSizes.withoutWidths(ctx.style),
-              inline: true,
             ),
           ),
           element,
@@ -1374,31 +1392,37 @@ class InlineFlow {
     // don't fit (each 100% on a narrow layout). The effective column width
     // is min(width, max-width) — MJML sets width:100% but caps it with
     // max-width:50% to get a half-width column.
-    double? pct;
     final percentWidth =
         w != null && !w.isAuto && w.unit == CssLengthUnit.percent;
+    // The column row decides where to break from percentages alone. A
+    // minimum can make even two 49% columns too wide. Let the paragraph
+    // wrap the placeholders after resolving their actual widths.
+    final minimum = ctx.style.minWidth;
+    final minimumColumn =
+        minimum != null &&
+        !minimum.isAuto &&
+        (minimum.value > 0 || minimum.isCalc) &&
+        (percentWidth || mw?.unit == CssLengthUnit.percent);
     // A hybrid ("spongy") column: `width:100%; max-width:300px`. Its box is
     // min(the percentage of the line, max-width), and like any inline-block
     // it shares a line with its siblings while they fit: two 300px columns
     // sit side by side in a 640px line and stack in a 390px one.
-    if (percentWidth &&
+    final cappedColumn =
+        percentWidth &&
         mw != null &&
         !mw.isAuto &&
         !mw.isCalc &&
-        mw.unit != CssLengthUnit.percent) {
+        mw.unit != CssLengthUnit.percent;
+    if (minimumColumn || cappedColumn) {
       return [
         _inlineBlock(
-          boxes.decorateBox(
-            content,
-            ctx.style,
-            inline: true,
-            percentagePlaceholder: true,
-          ),
+          decorate(content, ctx.style, percentagePlaceholder: true),
           element,
           ctx.style,
         ),
       ];
     }
+    double? pct;
     if (percentWidth) pct = w.value;
     if (mw != null && mw.unit == CssLengthUnit.percent) {
       pct = pct == null ? mw.value : (mw.value < pct ? mw.value : pct);
@@ -1412,7 +1436,7 @@ class InlineFlow {
               const HtmlStyle(width: CssLength(100, CssLengthUnit.percent)),
             )
           : ctx.style;
-      final column = boxes.decorate(content, columnStyle, inline: true);
+      final column = decorate(content, columnStyle);
       if (percentWidth && pct >= 0) {
         final width = pct == 0
             ? CssLength.zero
@@ -1423,10 +1447,9 @@ class InlineFlow {
             pct,
             verticalAlign: ctx.style.verticalAlign,
             () => _inlineBlock(
-              boxes.decorateBox(
+              decorate(
                 content,
                 ctx.style.merge(HtmlStyle(width: width)),
-                inline: true,
                 percentagePlaceholder: true,
               ),
               element,
@@ -1439,13 +1462,7 @@ class InlineFlow {
         ColumnResult(column, pct, verticalAlign: ctx.style.verticalAlign),
       ];
     }
-    return [
-      _inlineBlock(
-        boxes.decorate(content, ctx.style, inline: true),
-        element,
-        ctx.style,
-      ),
-    ];
+    return [_inlineBlock(decorate(content, ctx.style), element, ctx.style)];
   }
 
   /// [box], the decorated box of [element] with [style], as an atomic
@@ -1648,6 +1665,7 @@ abstract class InlineWrap {
 /// containing block even after a pixel-width sibling takes part of the line.
 Iterable<HtmlBuildResult> joinMixedInlineBlocks(
   List<HtmlBuildResult> results,
+  HtmlStyle container,
 ) sync* {
   var start = 0;
   while (start < results.length) {
@@ -1659,15 +1677,52 @@ Iterable<HtmlBuildResult> joinMixedInlineBlocks(
     }
 
     var hasNonPercentBlock = false;
+    var actionsOnly = first is InlineActionResult;
     var end = start;
     for (; end < results.length; end++) {
       final result = results[end];
       if (result is InlineBlockResult) {
         hasNonPercentBlock = true;
-      } else if (result is! PercentInlineBlockResult &&
-          !(result is InlineResult && result.isWhitespaceOnly)) {
+        if (result is! InlineActionResult) actionsOnly = false;
+      } else if (result is PercentInlineBlockResult) {
+        actionsOnly = false;
+      } else if (!(result is InlineResult && result.isWhitespaceOnly)) {
         break;
       }
+    }
+    // A row of buttons has its own direction and percentage widths.
+    // Let the row place its controls without paragraph whitespace taking
+    // room from their percentage widths.
+    var before = start - 1;
+    while (actionsOnly &&
+        before >= 0 &&
+        results[before] is InlineResult &&
+        (results[before] as InlineResult).isWhitespaceOnly) {
+      before--;
+    }
+    if (actionsOnly &&
+        (before < 0 || results[before] is! InlineResult) &&
+        (end == results.length || results[end] is! InlineResult)) {
+      final direction = container.textDirection ?? TextDirection.ltr;
+      final rtl = direction == TextDirection.rtl;
+      yield BlockResult(
+        Wrap(
+          textDirection: direction,
+          alignment: switch (container.effectiveTextAlign) {
+            TextAlign.center => WrapAlignment.center,
+            TextAlign.end => WrapAlignment.end,
+            TextAlign.left when rtl => WrapAlignment.end,
+            TextAlign.right when !rtl => WrapAlignment.end,
+            _ => WrapAlignment.start,
+          },
+          children: [
+            for (final result in results.getRange(start, end))
+              if (result is InlineActionResult) result.box,
+          ],
+        ),
+      );
+      start = end;
+      continue;
     }
     for (; start < end; start++) {
       final result = results[start];
@@ -1701,6 +1756,15 @@ class InlineBlockResult extends InlineResult {
   /// [alignedInlineBox] whose child was wrapped, e.g. by a relative
   /// offset).
   InlineBlockResult.aligned(WidgetSpan super.span);
+}
+
+/// A percentage-width link can join a row of controls or sit in a
+/// sentence as a regular inline placeholder.
+class InlineActionResult extends InlineBlockResult {
+  InlineActionResult(this.box, InlineBlockResult inline)
+    : super.aligned(inline.span as WidgetSpan);
+
+  final Widget box;
 }
 
 /// A percent-width inline-block: a column of a column row, or — among

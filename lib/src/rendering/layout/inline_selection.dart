@@ -9,8 +9,8 @@ import '../text_wrapping.dart';
 /// Flutter joins the selected text of separate paragraphs without
 /// anything between them. Below this widget, two selected runs of text
 /// that belong to different paragraphs are joined by:
-/// - a tab when the second starts to the right of the first on the same
-///   row (table cells and side-by-side columns: `A\tB`);
+/// - a tab between cells of one row or side-by-side columns, in their
+///   reading order;
 /// - a line feed when it starts below (blocks, list items, table rows);
 /// - two line feeds when a gap of at least half a line separates them
 ///   (paragraphs and headings with their margins, Gmail's `<div><br></div>`
@@ -23,6 +23,7 @@ class HtmlSelectionStructure extends StatefulWidget {
   const HtmlSelectionStructure({
     super.key,
     this.trimsFinalLineBreak = false,
+    this.rtlTable = false,
     required this.child,
   });
 
@@ -33,6 +34,9 @@ class HtmlSelectionStructure extends StatefulWidget {
   /// root of a message: a copy ends with its last line's text, as the
   /// lines of a message are joined, not terminated).
   final bool trimsFinalLineBreak;
+
+  /// The direct selectables are cells of a right-to-left table.
+  final bool rtlTable;
 
   /// The structured text currently selected below the
   /// [HtmlSelectionStructure] with [key] (what a copy gives); null when
@@ -49,11 +53,13 @@ class HtmlSelectionStructure extends StatefulWidget {
 
 class _HtmlSelectionStructureState extends State<HtmlSelectionStructure> {
   late final _delegate = HtmlSelectionDelegate()
+    .._rtlTable = widget.rtlTable
     ..trimsFinalLineBreak = widget.trimsFinalLineBreak;
 
   @override
   void didUpdateWidget(HtmlSelectionStructure oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _delegate._rtlTable = widget.rtlTable;
     _delegate.trimsFinalLineBreak = widget.trimsFinalLineBreak;
   }
 
@@ -74,6 +80,30 @@ class _HtmlSelectionStructureState extends State<HtmlSelectionStructure> {
 class HtmlSelectionDelegate extends StaticSelectionContainerDelegate {
   /// See [HtmlSelectionStructure.trimsFinalLineBreak].
   bool trimsFinalLineBreak = false;
+  bool _rtlTable = false;
+
+  // Flutter uses screen order for dragging. Change only the order of the
+  // copied cells. Cells in one row share a top even with mixed directions,
+  // vertical alignment and row spans.
+  Iterable<Selectable> get _copyOrder {
+    if (!_rtlTable || selectables.length < 2) return selectables;
+    final cells = [
+      for (final cell in selectables)
+        if (cell.value.hasSelection)
+          (
+            cell: cell,
+            origin: MatrixUtils.transformPoint(
+              cell.getTransformTo(null),
+              Offset.zero,
+            ),
+          ),
+    ];
+    cells.sort((a, b) {
+      final row = a.origin.dy.compareTo(b.origin.dy);
+      return row != 0 ? row : b.origin.dx.compareTo(a.origin.dx);
+    });
+    return cells.map((entry) => entry.cell);
+  }
 
   /// Whether a selectable was added; the base class takes it in only after
   /// the frame.
@@ -104,7 +134,7 @@ class HtmlSelectionDelegate extends StaticSelectionContainerDelegate {
     Selectable? previous;
     var previousText = '';
     var any = false;
-    for (final selectable in selectables) {
+    for (final selectable in _copyOrder) {
       final content = selectable.getSelectedContent();
       if (content == null) continue;
       any = true;
@@ -176,6 +206,10 @@ class HtmlSelectionDelegate extends StaticSelectionContainerDelegate {
     if (beforeBoxes.isEmpty || afterBoxes.isEmpty) return '\n';
     final a = MatrixUtils.transformRect(beforeTransform, beforeBoxes.last);
     final b = MatrixUtils.transformRect(afterTransform, afterBoxes.first);
+    if (scope is HtmlSelectionDelegate && scope._rtlTable) {
+      // A cell spanning several rows overlaps neighbours in all of them.
+      return a.top == b.top ? '\t' : '\n';
+    }
     final overlap =
         (a.bottom < b.bottom ? a.bottom : b.bottom) -
         (a.top > b.top ? a.top : b.top);

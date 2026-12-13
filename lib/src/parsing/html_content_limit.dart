@@ -40,6 +40,10 @@ enum HtmlContentLimit {
   /// `timeout`, `HtmlPreparationConfig.timeout`), in milliseconds, counted
   /// from the moment a worker starts the job.
   preparationTime,
+
+  /// A table exceeded the per-table dimensions or the remaining
+  /// `HtmlRenderConfig.maxTableGridSlots` budget. Its rows are stacked.
+  tableGridSlots,
 }
 
 /// Thrown when an email exceeds one of the configured content limits.
@@ -82,6 +86,7 @@ class HtmlContentLimitException implements Exception {
       HtmlContentLimit.layoutNesting =>
         'Layout nesting limit reached; containers rendered as block flow',
       HtmlContentLimit.preparationTime => 'Preparation time limit exceeded',
+      HtmlContentLimit.tableGridSlots => 'Table grid limit exceeded',
     };
     return '$what ($observed > $allowed)';
   }
