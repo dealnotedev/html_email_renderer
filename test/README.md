@@ -15,6 +15,13 @@ budgets with `--dart-define=HTML_EMAIL_RENDERER_PERF_BUDGET_SCALE=2` or capture 
 `--dart-define=HTML_EMAIL_RENDERER_PERF_REPORT=build/perf.jsonl`. Enable leak tracking with
 `--dart-define=HTML_EMAIL_RENDERER_LEAK_TRACKING=true`.
 
+See [profiling the scrolling reader](perf/README.md) for a local comparison
+of opening, scrolling, searching and decoded image memory on long messages.
+
+The [offline corpus runner](../packages/html_email_renderer_mime/test/corpus/README.md)
+checks local EML and HTML files in the native Flutter reader. Its public
+sample is separate from the synthetic fixtures used by CI and the browser.
+
 Repeat a fuzz seed with
 `flutter test --dart-define=HTML_EMAIL_RENDERER_FUZZ_SEED=51 test/fuzz/html_fuzz_test.dart`.
 Use `HTML_EMAIL_RENDERER_FUZZ_SEEDS` and `HTML_EMAIL_RENDERER_FUZZ_MAX_BYTES` to configure the number and size
