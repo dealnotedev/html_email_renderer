@@ -1,0 +1,37 @@
+<!-- {"title":"Табель с объединёнными строками и итогом","markers":["Табель за май","Всего часов"],"action":"Сверить"} -->
+<!doctype html>
+<html lang="ru">
+<head>
+  <style>
+    body { margin: 0; font-size: 15px; line-height: 1.4; color: #283147; }
+    .sheet { padding: 16px; max-width: 540px; margin: auto; }
+    h1 { font-size: 22px; margin: 0 0 10px; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th, td { border: 1px solid #c3cddd; padding: 8px; }
+    th { text-align: left; background: #eaf2ff; }
+    .hours { text-align: right; font-weight: bold; }
+    td[rowspan] { vertical-align: top; background: #f6f9ff; }
+    @media (max-width: 400px) {
+      .sheet { padding: 12px 8px; }
+      th, td { padding: 6px 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <h1>Табель за май</h1>
+    <p>Проверьте часы за неделю с 18 по 22 мая.</p>
+    <table cellspacing="0">
+      <thead><tr><th>Отдел</th><th>Работа</th><th class="hours">Часы</th></tr></thead>
+      <tbody>
+        <tr><td rowspan="2">Печать</td><td>Макет</td><td class="hours">16</td></tr>
+        <tr><td>Тираж</td><td class="hours">12</td></tr>
+        <tr><td>Сайт</td><td>Тексты</td><td class="hours">10</td></tr>
+      </tbody>
+      <tfoot><tr bgcolor="#eaf2ff"><td colspan="2"><b>Всего часов</b></td><td class="hours">38</td></tr></tfoot>
+    </table>
+    <p>После проверки закроем неделю.</p>
+    <a href="https://example.test/timesheet" style="font-weight:bold;color:#184d9a">Сверить</a>
+  </div>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!-- {"title":"Согласование отпуска с двумя кнопками","markers":["Отпуск","На время отпуска"],"action":"Одобрить"} -->
+<!doctype html>
+<html lang="ru">
+<head>
+  <style>
+    body { margin: 0; background: #f4f8f4; color: #163531; font-size: 15px; line-height: 1.4; }
+    .paper { max-width: 520px; margin: auto; }
+    .season { background: #145951; color: white; padding: 18px; }
+    .body { padding: 16px; background: #fff; }
+    .days { border: 1px solid #c6ddda; border-radius: 6px; padding: 12px; }
+    .balance { margin-top: 7px; font-size: 13px; color: #496561; }
+    .buttons td { padding: 4px; width: 50%; text-align: center; }
+    .buttons a { display: block; padding: 10px 2px; font-weight: bold;
+      border: 1px solid #156558; border-radius: 5px; color: #156558; text-decoration: none; }
+    @media (max-width: 420px) {
+      .buttons td { display: block; width: auto; padding: 4px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="paper">
+    <div class="season">
+      <div style="font-size:13px">Заявка № 284</div>
+      <b style="font-size:24px">Отпуск</b>
+    </div>
+    <div class="body">
+      <p style="margin-top:0">Даша из отдела продаж просит согласовать даты.</p>
+      <div class="days">
+        <b>3–7 августа</b><br>5 рабочих дней
+        <div class="balance">Останется 9 дней</div>
+      </div>
+      <p>На время отпуска встречи с заказчиками проведёт Олег.</p>
+      <table width="100%" cellspacing="0" cellpadding="0" class="buttons">
+        <tr>
+          <td><a href="https://example.test/vacation_request" style="background:#156558;color:white">Одобрить</a></td>
+          <td><a href="https://example.test/revise">Уточнить</a></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+</body>
+</html>

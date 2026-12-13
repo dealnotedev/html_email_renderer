@@ -1,0 +1,35 @@
+<!-- {"title":"Окно обслуживания в двух часовых поясах","markers":["Maintenance","Affected services"],"action":"View status"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin: 0; font-size: 15px; line-height: 1.4; color: #222b43; background: white; }
+    .banner { background: #222b43; color: white; padding: 20px 16px; }
+    .eyebrow { color: #ffcb76; font-size: 13px; font-weight: bold; letter-spacing: 1px; }
+    .schedule { width: 100%; border-collapse: collapse; }
+    .schedule td, .schedule th { padding: 8px 6px; border-bottom: 1px solid #d1d7e5; }
+    .schedule th { background: #f3f5fa; font-size: 13px; text-align: left; }
+    .schedule td:first-child { font-weight: bold; }
+    a { color: #284b9c; }
+  </style>
+</head>
+<body>
+  <div style="max-width:560px;margin:auto">
+    <div class="banner">
+      <div class="eyebrow">CLOUD / PLANNED</div>
+      <h1 style="font-size:22px;margin:6px 0">Maintenance</h1>
+      Sunday, 12 July
+    </div>
+    <div style="padding:16px">
+      <table class="schedule">
+        <tr><th>Zone</th><th>Start</th><th>End</th></tr>
+        <tr><td>UTC</td><td>06:00</td><td>06:30</td></tr>
+        <tr><td>Kyiv</td><td>09:00</td><td>09:30</td></tr>
+      </table>
+      <h2 style="font-size:17px">Affected services</h2>
+      <p>The archive will be read-only. Uploads will resume once the upgrade is complete.</p>
+      <a href="https://example.test/server_maintenance">View status</a>
+    </div>
+  </div>
+</body>
+</html>

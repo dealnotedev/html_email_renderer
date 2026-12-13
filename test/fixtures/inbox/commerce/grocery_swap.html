@@ -1,0 +1,36 @@
+<!-- {"title":"Супермаркет • замена в заказе","markers":["Нужна замена","Итог тот же"],"action":"Согласен"} -->
+<!doctype html>
+<html lang="ru">
+<head>
+  <style>
+    body { margin:0; font-size:16px; color:#1c3825 }
+    .sheet { max-width:530px; margin:auto; padding:14px }
+    .goods { margin-bottom:10px; padding:12px; border-radius:8px }
+    .goods p { margin:6px 0 0 }
+    .actions td { width:50%; text-align:center; border-radius:8px }
+    .actions a { display:block; padding:12px 4px; text-decoration:none }
+    @media (max-width:400px) { .actions td { display:block; width:100%; margin-bottom:8px } }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <h2>Нужна замена</h2>
+    <p>Собираем заказ на 18:30. Клубника закончилась.</p>
+    <div class="goods" style="background:#f6f1ec">
+      <small>В заказе</small>
+      <p><del>Клубника, 250 г</del></p>
+    </div>
+    <div class="goods" style="background:#e0f3e5">
+      <small>Предлагаем</small>
+      <p><b>Голубика, 200 г</b></p>
+    </div>
+    <p><strong>Итог тот же</strong> · 1 840 ₽</p>
+    <table class="actions" role="presentation" width="100%" cellpadding="0" cellspacing="4">
+      <tr>
+        <td bgcolor="#156237"><a href="https://example.test/grocery_swap" style="color:white">Согласен</a></td>
+        <td bgcolor="#eef2ec"><a href="https://example.test/remove" style="color:#17482a">Убрать</a></td>
+      </tr>
+    </table>
+  </div>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!-- {"title":"Курьерская служба • путь посылки","markers":["On the way","Next stop"],"action":"Track parcel"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin:0; font-size:15px; color:#232c40 }
+    .page { margin:auto; max-width:550px; padding:16px }
+    .event { padding:2px 10px 16px 12px; vertical-align:top }
+    .event div { margin-top:4px; color:#4b5671 }
+    .track { border-left:3px solid #1270ab }
+    .pending { border-left:3px dashed #aab6c8 }
+    .number { overflow-wrap:anywhere; color:#48546b }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div style="background:#e2f2ff;padding:12px;margin-bottom:18px">
+      <b style="font-size:22px">On the way</b>
+      <div style="margin-top:6px">Arriving Friday, 12 to 2 pm</div>
+    </div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+      <tr><td class="track event"><b>Collected</b><div>York · Wed 16:12</div></td></tr>
+      <tr><td class="track event"><b>Sorted</b><div>Leeds · Thu 05:21</div></td></tr>
+      <tr><td class="pending event"><b>Next stop</b><div>Local depot in Hull</div></td></tr>
+    </table>
+    <p class="number">GB04013925481609027644</p>
+    <a href="https://example.test/parcel_route" style="color:#0c598b;font-weight:bold">Track parcel</a>
+  </div>
+</body>
+</html>

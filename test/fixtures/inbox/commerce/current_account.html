@@ -1,0 +1,31 @@
+<!-- {"title":"Банк • движение по счёту за месяц","markers":["April report","End balance"],"action":"Read report"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin:0; font-size:15px; color:#1b2d46 }
+    .statement { max-width:560px; margin:auto; padding:14px }
+    .summary { width:100%; border-collapse:collapse }
+    .summary td { padding:10px 4px; border-bottom:1px solid #dce2ee }
+    .amount { text-align:right; white-space:nowrap }
+    .balance { font-weight:bold; background:#eaf0fc }
+    @media (max-width:380px) { .statement { padding:10px } }
+  </style>
+</head>
+<body>
+  <div class="statement">
+    <div style="background:#1b2d46;color:#fff;padding:14px">
+      <strong style="font-size:20px">April report</strong><br>
+      Current account ending 1294
+    </div>
+    <table class="summary">
+      <tr><td>Start</td><td class="amount">$2,400.80</td></tr>
+      <tr><td>In</td><td class="amount" style="color:#106843">+$825.00</td></tr>
+      <tr><td>Out</td><td class="amount">−$615.09</td></tr>
+      <tr class="balance"><td>End balance</td><td class="amount">$2,610.71</td></tr>
+    </table>
+    <p>Includes transactions posted between 1 and 30 April.</p>
+    <p><a href="https://example.test/current_account" style="color:#183f93">Read report</a> · PDF, 84 KB</p>
+  </div>
+</body>
+</html>

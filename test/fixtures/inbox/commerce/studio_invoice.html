@@ -1,0 +1,33 @@
+<!-- {"title":"Счёт • услуги и налог","markers":["Invoice 0048","Due 28 May"],"action":"View invoice"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin:0; color:#17243a; font-size:15px }
+    .page { padding:18px; max-width:570px; margin:auto }
+    .ledger { border-collapse:collapse; width:100% }
+    .ledger td, .ledger th { padding:10px 4px; text-align:right; border-bottom:1px solid #c4cfdd }
+    .ledger .desc { text-align:left }
+    th { background:#e9f0fc; font-size:14px }
+    .total { font-weight:bold; color:#153a97 }
+    @media (max-width:420px) { .page { padding:10px } .ledger .qty { display:none } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div style="color:#38549c">Field Recording Studio</div>
+    <h2>Invoice 0048</h2>
+    <table class="ledger" cellpadding="0" cellspacing="0">
+      <thead><tr><th class="desc">Service</th><th class="qty">Hours</th><th>Cost</th></tr></thead>
+      <tbody>
+        <tr><td class="desc">Editing</td><td class="qty">4</td><td>$260</td></tr>
+        <tr><td class="desc">Mixing</td><td class="qty">2</td><td>$140</td></tr>
+        <tr><td class="desc">Tax, 5%</td><td class="qty"></td><td>$20</td></tr>
+      </tbody>
+      <tfoot><tr class="total"><td class="desc">Total</td><td class="qty">6</td><td>$420</td></tr></tfoot>
+    </table>
+    <p><strong>Due 28 May</strong> · USD</p>
+    <a href="https://example.test/studio_invoice" style="color:#153a97">View invoice</a>
+  </div>
+</body>
+</html>

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Письма · Галерея Flutter</title>
+<style>
+*{box-sizing:border-box}
+:root{--muted:#556573;--accent:#006552;--line:#dce3e3}
+body{margin:0;background:#f1f4f4;color:#172d37;font:15px/1.44 system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit;padding:9px 12px;border:1px solid var(--line);background:white;border-radius:8px;min-height:40px}
+button,select{cursor:pointer}
+button:hover{background:#eaf4f1}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #269e90}
+button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:white}
+header,.tools,.sizes{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;padding:18px 24px;background:#fff;border-bottom:1px solid var(--line)}
+header strong{font-size:18px}
+small,figcaption,#count{color:var(--muted);font-size:13px}
+#count{padding-inline:6px;font-variant-numeric:tabular-nums}
+aside{background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:10px;padding:18px 14px 0;min-width:0}
+aside label{font-size:12px;text-transform:uppercase;letter-spacing:.12em;font-weight:650;color:var(--muted)}
+#list{overflow:auto;min-height:0;padding-bottom:10px}
+#list button{display:block;width:100%;text-align:left;border:none;padding:11px 12px;font-size:14px}
+#list button[aria-current=true]{color:var(--accent);background:#def2ec;font-weight:650}
+#list small{display:block;font-weight:400;margin-top:3px;font-size:12px}
+main{display:grid;grid-template-columns:300px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0;flex:1}
+aside{min-height:0}
+body{display:flex;flex-direction:column;height:100dvh}
+article{min-width:0;overflow:auto}
+section{padding:22px 24px 10px;max-width:1280px;margin:auto}
+h1{font-size:clamp(20px,2vw,27px);line-height:1.2;letter-spacing:-.02em;margin:6px 0 8px}
+#path{font:12px ui-monospace,monospace;overflow-wrap:anywhere;color:var(--muted)}
+.sizes{margin:20px 0 12px}
+.sizes button{font-size:14px;font-weight:550}
+#note{font-size:13px;color:var(--muted);max-width:80ch}
+#shots{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:22px;max-width:1280px;margin:0 auto;padding:4px 24px 46px}
+figure{margin:0;max-width:100%}
+figcaption{padding:6px 0 10px;text-align:center;font-weight:600}
+.paper{background:white;border-radius:2px;overflow:hidden;box-shadow:0 1px 3px #152e3926,0 10px 30px #1434450b}
+.paper img{display:block;width:100%;height:auto}
+#choice{display:none}
+#empty{padding:20px;color:var(--muted)}
+[hidden]{display:none!important}
+@media(min-width:801px){
+  #shots.pair{display:grid;grid-template-columns:minmax(0,320px) minmax(0,680px)}
+}
+@media(max-width:800px){
+  body{height:auto}main{display:block}aside{border-right:0;padding:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  article{overflow:visible}header{padding:10px 12px}header strong{font-size:16px}
+  header small,#list,aside label{display:none}
+  input,select{width:100%;min-width:0;font-size:14px}
+  #choice{display:block;grid-column:1/-1}
+  section{padding:12px}#shots{padding:0 8px 28px}
+  .sizes{margin-top:14px}.sizes button{font-size:13px;padding:7px 9px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div><strong>Письма в Flutter</strong> <small id="total"></small></div>
+  <div class="tools">
+    <span id="count" aria-live="polite"></span>
+    <button id="prev" aria-label="Предыдущее письмо">←</button>
+    <button id="next" aria-label="Следующее письмо">→</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <label for="search">Коллекция</label>
+    <input type="search" placeholder="Найти письмо" id="search" aria-label="Поиск по названию и имени файла">
+    <select id="group" aria-label="Категория"><option value="">Все категории</option></select>
+    <select id="choice" aria-label="Письмо"></select>
+    <nav id="list" aria-label="Письма"></nav>
+  </aside>
+  <article>
+    <div id="empty" hidden>Ничего не найдено. Попробуйте другой запрос или выберите все категории.</div>
+    <section>
+      <h1></h1><div id="path"></div>
+      <div class="sizes" role="group" aria-label="Ширина и масштаб текста"></div>
+      <div id="note"></div>
+    </section>
+    <div id="shots"></div>
+  </article>
+</main>
+<script id="data" type="application/json">/*CAPTURES*/</script>
+<script>
+const $ = s => document.querySelector(s);
+const samples = JSON.parse($('#data').textContent);
+const groups = {commerce:'Покупки и финансы',life:'Поездки и досуг',work:'Работа и переписка',
+  reader_acceptance:'Базовые сценарии',synthetic:'Вёрстка',calibration:'Калибровка',emails:'Фрагменты рассылок'};
+const hints = {
+  boarding_pass:'Макет шириной 1000 px. При ограничении масштаба часть письма доступна через горизонтальную прокрутку. На снимке виден начальный экран.',
+  image_invitation:'Однотонная картинка из локального вложения CID проверяет размер и область нажатия.',
+  cta_emoji_cell_geometry:'Для проверки геометрии вместо значков используются однотонные тестовые изображения.',
+  dark_author_theme:'Включена тёмная тема устройства. Отправитель предусмотрел тёмную палитру.',
+  dark_light_newsletter:'При тёмной теме устройства сохранилась светлая палитра рассылки.'
+};
+for (const m of samples) {
+  const parts = m.path.split('/');
+  m.id = parts.pop();
+  m.group = parts.pop();
+}
+const modes = ['320 px','320 px · 200%','390 px','680 px','320 и 680','100% и 200%'];
+const layouts = [[0],[1],[2],[3],[0,3],[0,1]];
+let subset = samples;
+let current = samples.find(m=>m.id==='rail_ticket') || samples[0];
+let mode = 4;
+$('#total').textContent = ' · Макетов ' + samples.length + ' · Снимков ' + samples.length*4;
+for (const [key, label] of Object.entries(groups)) {
+  $('#group').add(new Option(label + ' (' + samples.filter(m=>m.group===key).length + ')', key));
+}
+function button(label, handler) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = handler;
+  return b;
+}
+modes.forEach((label,i)=>$('.sizes').append(button(label,()=>{mode=i;render()})));
+function filter() {
+  const search = $('#search').value.trim().toLowerCase(), group = $('#group').value;
+  subset = samples.filter(m=>(!group || m.group===group) && (m.title+' '+m.path).toLowerCase().includes(search));
+  $('#list').replaceChildren();
+  $('#choice').replaceChildren();
+  subset.forEach(m=>{
+    const item = button(m.title,()=>{current=m;render()});
+    const sub = document.createElement('small');
+    sub.textContent = groups[m.group];
+    item.append(sub);
+    $('#list').append(item);
+    $('#choice').add(new Option(m.title,m.id));
+  });
+  if (!subset.includes(current)) current = subset[0];
+  render();
+}
+function render() {
+  const i = subset.indexOf(current);
+  $('#count').textContent = (i+1)+' / '+subset.length;
+  $('#prev').disabled = $('#next').disabled = subset.length < 2;
+  $('section').hidden = $('#choice').disabled = !current;
+  $('#empty').hidden = !!current;
+  $('#shots').replaceChildren();
+  $('#shots').classList.toggle('pair',mode===4);
+  if (!current) return;
+  $('#choice').value = current.id;
+  Array.from($('#list').children).forEach((b,k)=>b.setAttribute('aria-current',k===i));
+  const list = $('#list'), item = list.children[i];
+  const top = item.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  if (top < 0) list.scrollTop += top;
+  else if (top + item.offsetHeight > list.clientHeight) list.scrollTop += top + item.offsetHeight - list.clientHeight;
+  Array.from($('.sizes').children).forEach((b,k)=>b.setAttribute('aria-pressed',k===mode));
+  $('h1').textContent = current.title;
+  $('#path').textContent = 'test/fixtures/'+current.path+'.html';
+  $('#note').textContent = hints[current.id] || 'Снимки HtmlEmailView. Внешние изображения заблокированы. Для текста и кода используются тестовые шрифты Roboto и Roboto Mono.';
+  for (const index of layouts[mode]) {
+    const shot = current.shots[index];
+    const figure = document.createElement('figure');
+    figure.style.width = shot.width+'px';
+    const label = document.createElement('figcaption');
+    label.textContent = shot.width+' px · текст '+shot.scale*100+'%';
+    const frame = document.createElement('div');
+    frame.className = 'paper';
+    if (current.id.startsWith('dark_')) frame.style.background = '#121212';
+    shot.tiles.forEach((png,k)=>{
+      const img = new Image();
+      img.alt = current.title+' · '+label.textContent+' · '+(k+1);
+      img.src = 'data:image/png;base64,'+png;
+      frame.append(img);
+    });
+    figure.append(label,frame);
+    $('#shots').append(figure);
+  }
+  $('article').scrollTop = 0;
+  history.replaceState(null,'','#'+current.id+'/'+mode);
+}
+function step(n) {
+  if (!subset.length) return;
+  current = subset[(subset.indexOf(current)+n+subset.length)%subset.length];
+  render();
+}
+function fromHash() {
+  const [id, view] = location.hash.slice(1).split('/');
+  current = samples.find(m=>m.id===id) || current;
+  if (layouts[Number(view)]) mode = Number(view);
+  $('#search').value = $('#group').value = '';
+  filter();
+}
+$('#prev').onclick=()=>step(-1);
+$('#next').onclick=()=>step(1);
+$('#choice').onchange=e=>{current=subset.find(m=>m.id===e.target.value);render()};
+$('#search').oninput = $('#group').onchange = filter;
+addEventListener('keydown',e=>{
+  if (e.target.matches('input,select') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key==='ArrowRight' || e.key==='ArrowLeft') step(e.key==='ArrowRight'?1:-1);
+});
+addEventListener('hashchange',fromHash);
+fromHash();
+</script>
+</body>
+</html>

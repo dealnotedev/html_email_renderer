@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <style>
+    body { margin: 0; color: #202137; background: #f1f0f7; font-size: 15px; line-height: 1.35; }
+    .sheet { max-width: 520px; margin: 0 auto; padding: 22px 16px; background: white; }
+    .brand { color: #5138a2; font-weight: bold; font-size: 14px; }
+    h1 { margin: 14px 0 8px; font-size: 23px; line-height: 1.15; }
+    p { margin: 0 0 18px; }
+    table { width: 100%; table-layout: fixed; }
+    .ticket { background: #f2effd; font-size: 14px; }
+    .ref { padding: 12px 8px 2px 12px; }
+    .ref a { display: block; white-space: nowrap; }
+    .hall { padding: 2px 4px 12px 12px; }
+    .time { padding: 2px 8px 12px 4px; }
+    .slot { padding: 8px 10px 8px 0; }
+    .open { padding: 12px; text-align: center; background: #5138a2; border-radius: 6px; }
+    .open a { color: white; }
+    .note { margin: 18px 0; }
+    a { font-weight: bold; color: #5138a2; text-decoration: none; }
+    .links td { text-align: center; padding: 14px 0; border-top: 1px solid #dbd6eb; }
+    @media (max-width: 480px) {
+      .links td { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="brand">Сцена</div>
+    <h1>Ваш билет</h1>
+    <p>Вечер джаза, 14 мая</p>
+    <table class="ticket" cellpadding="0" cellspacing="0">
+      <tr>
+        <td class="ref" width="100%" colspan="2"><a href="https://show.example.test/order">СЦ-6421-9854</a></td>
+        <td class="slot" rowspan="2">
+          <table cellpadding="0" cellspacing="0">
+            <tr><td class="open"><a href="https://show.example.test/ticket">Открыть</a></td></tr>
+          </table>
+        </td>
+      </tr>
+      <tr><td class="hall">Зал 2</td><td class="time">19:00</td></tr>
+    </table>
+    <p class="note">Покажите билет на экране телефона при входе в зал.</p>
+    <table class="links" cellpadding="0" cellspacing="0">
+      <tr>
+        <td><a href="https://show.example.test/map">Маршрут</a></td>
+        <td><a href="https://show.example.test/calendar">В календарь</a></td>
+      </tr>
+    </table>
+  </div>
+</body>
+</html>

@@ -1,0 +1,35 @@
+<!-- {"title":"Напоминание о незавершённом заказе","markers":["Saved basket","Free delivery"],"action":"Open basket"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin:0; background:#eff3f8; color:#1a2744; font-size:16px }
+    .basket { padding:16px; max-width:520px; margin:auto; background:white }
+    .items { border-collapse:collapse; width:100% }
+    .items td { vertical-align:top; padding:12px 4px; border-top:1px solid #d3dbee }
+    .size { color:#5c6483; font-size:14px }
+    .swatch { width:28px; height:28px; border-radius:50% }
+    .open { display:block; border:2px solid #2341a0; text-align:center; padding:12px; color:#2341a0; text-decoration:none }
+  </style>
+</head>
+<body>
+  <div class="basket">
+    <h2>Saved basket</h2>
+    <p>Still thinking about these?</p>
+    <table class="items">
+      <tr>
+        <td width="32"><div class="swatch" style="background:#365386"></div></td>
+        <td>Denim cap<br><span class="size">Indigo · M</span></td>
+        <td align="right"><strong>£18</strong></td>
+      </tr>
+      <tr>
+        <td width="32"><div class="swatch" style="background:#cf9f5c"></div></td>
+        <td>Canvas tote<br><span class="size">Honey · 12 L</span></td>
+        <td align="right"><strong>£28</strong></td>
+      </tr>
+    </table>
+    <p style="padding:10px;background:#e1ebff"><b>Free delivery</b> on orders over £40.</p>
+    <a class="open" href="https://example.test/saved_cart">Open basket</a>
+  </div>
+</body>
+</html>

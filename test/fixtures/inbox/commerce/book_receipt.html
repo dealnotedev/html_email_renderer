@@ -1,0 +1,32 @@
+<!-- {"title":"Кассовый чек книжной лавки","markers":["Чек № 716","Карта •• 5814"],"action":"Скачать чек"} -->
+<!doctype html>
+<html lang="ru">
+<head>
+  <style>
+    body { margin:0; padding:12px; background:#f2f0eb; color:#312c26; font-size:15px }
+    .slip { max-width:420px; margin:auto; padding:20px 14px; background:#fff; border-top:5px solid #aa4320 }
+    .brand { letter-spacing:2px; color:#903218; font-weight:bold; text-align:center }
+    .date { margin:6px 0 20px; text-align:center; color:#695e54 }
+    table { border-collapse:collapse; width:100% }
+    td { padding:8px 0; vertical-align:top }
+    .sum { white-space:nowrap; text-align:right; padding-left:6px }
+    .total td { border-top:1px dashed #776c61; font-weight:bold; font-size:17px }
+    a { display:block; text-align:center; padding:12px; color:#903218; border:1px solid #aa4320; text-decoration:none }
+  </style>
+</head>
+<body>
+  <div class="slip">
+    <div class="brand">ПЕРЕПЛЁТ</div>
+    <h2 style="text-align:center;margin:12px 0 0">Чек № 716</h2>
+    <div class="date">17 марта, 16:40</div>
+    <table>
+      <tr><td>Атлас городских птиц</td><td class="sum">950 ₽</td></tr>
+      <tr><td>Открытка<br><small>2 × 75 ₽</small></td><td class="sum">150 ₽</td></tr>
+      <tr><td>Скидка клуба</td><td class="sum">−55 ₽</td></tr>
+      <tr class="total"><td>Итого</td><td class="sum">1 045 ₽</td></tr>
+    </table>
+    <p>Карта •• 5814</p>
+    <a href="https://example.test/book_receipt">Скачать чек</a>
+  </div>
+</body>
+</html>

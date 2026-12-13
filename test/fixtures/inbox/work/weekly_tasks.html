@@ -1,0 +1,45 @@
+<!-- {"title":"Дайджест командной доски в две колонки","markers":["Your week","Last updated"],"action":"Open board"} -->
+<!doctype html>
+<html lang="en">
+<head>
+  <style>
+    body { margin: 0; background: #eef3fb; color: #1d3352; font-size: 15px; line-height: 1.4; }
+    .board { max-width: 640px; margin: auto; padding: 16px; }
+    .lane { vertical-align: top; width: 50%; }
+    .badge { color: white; background: #415e9e; padding: 9px; font-weight: bold; }
+    .tasks { padding: 4px 10px; background: white; }
+    .tasks p { margin: 10px 0; }
+    .tasks span { color: #56627a; font-size: 13px; }
+    a { color: #24468d; font-weight: bold; }
+    @media (max-width: 480px) {
+      .lane { display: block; width: auto; padding: 5px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="board">
+    <div style="font-size:13px">PLANNING / WEEK 21</div>
+    <h1 style="font-size:24px;margin:6px 0 14px">Your week</h1>
+    <table width="100%" role="presentation" cellpadding="4" cellspacing="0">
+      <tr>
+        <td class="lane">
+          <div class="badge">Due soon</div>
+          <div class="tasks">
+            <p><span>Mon · A12</span><br>Check proofs</p>
+            <p><span>Tue · A19</span><br>Book a room</p>
+          </div>
+        </td>
+        <td class="lane">
+          <div class="badge" style="background:#166d62">Done</div>
+          <div class="tasks">
+            <p><span>Fri · B21</span><br>Send invites</p>
+            <p><span>Fri · B33</span><br>Print badges</p>
+          </div>
+        </td>
+      </tr>
+    </table>
+    <p><a href="https://example.test/weekly_tasks">Open board</a></p>
+    <div style="font-size:13px;color:#56627a">Last updated at 08:40 UTC</div>
+  </div>
+</body>
+</html>
