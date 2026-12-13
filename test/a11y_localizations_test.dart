@@ -87,6 +87,65 @@ class _MenuWidgetsDelegate extends LocalizationsDelegate<WidgetsLocalizations> {
 }
 
 void main() {
+  test('per-reader translations distinguish address and phone actions', () {
+    String action(Locale locale, String href) =>
+        HtmlAccessibilityConfig.defaultLinkActions(
+          HtmlLinkInfo.fromHref(href, text: 'Contact'),
+          DefaultHtmlEmailLocalizations.forLocale(locale),
+        ).single.label;
+
+    expect(
+      action(const Locale('uk', 'UA'), 'mailto:team@example.test'),
+      'Скопіювати адресу електронної пошти',
+    );
+    expect(
+      action(const Locale('ru'), 'tel:+12025550108'),
+      'Скопировать номер телефона',
+    );
+    expect(
+      action(const Locale('ar'), 'https://example.test/'),
+      'نسخ عنوان الرابط',
+    );
+    expect(
+      action(const Locale('fr'), 'https://example.test/'),
+      'Copy link address',
+    );
+  });
+
+  for (final scroll in [false, true]) {
+    testWidgets('built-in labels follow the app locale (scroll: $scroll)', (
+      tester,
+    ) async {
+      const html =
+          '<blockquote><p>Past reply</p></blockquote>'
+          '<img src="https://example.test/p.png" alt="Photo" width="200" height="80">';
+      final reader = scroll
+          ? const HtmlEmailScrollView(html: html)
+          : const SingleChildScrollView(child: HtmlEmailView(html: html));
+      for (final (locale, quote, blocked) in [
+        (const Locale('ru', 'RU'), 'Цитата', 'Изображение заблокировано'),
+        (const Locale('uk', 'UA'), 'Цитата', 'Зображення заблоковано'),
+        (const Locale('ar', 'EG'), 'اقتباس', 'تم حظر الصورة'),
+        (const Locale('fr'), 'Quote', 'Image blocked'),
+      ]) {
+        await tester.pumpWidget(
+          WidgetsApp(
+            color: const Color(0xff000000),
+            builder: (context, _) => Localizations.override(
+              context: context,
+              locale: locale,
+              delegates: const [DefaultHtmlEmailLocalizations.delegate],
+              child: reader,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(nodeLabelled('Photo').getSemanticsData().hint, blocked);
+        expect(nodeLabelled(quote).label, quote);
+      }
+    });
+  }
+
   for (final (sliver, locale, strings) in [
     (false, const Locale('de'), _german),
     (true, const Locale('ar'), _arabic),

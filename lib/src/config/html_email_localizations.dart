@@ -55,12 +55,30 @@ abstract class HtmlEmailLocalizations {
       const DefaultHtmlEmailLocalizations();
 }
 
-/// The built-in English strings for every locale.
+/// Built-in message strings. Register [delegate] with a Flutter app or set
+/// `HtmlRenderConfig.localizations` for an individual reader.
 class DefaultHtmlEmailLocalizations extends HtmlEmailLocalizations {
   /// Creates the default English strings.
   const DefaultHtmlEmailLocalizations();
 
-  /// Supplies the default English strings through Flutter's localization API.
+  /// Resolves a language, using English for an unsupported locale.
+  factory DefaultHtmlEmailLocalizations.forLocale(Locale locale) =>
+      switch (locale.languageCode) {
+        'ru' => const _Russian(),
+        'uk' => const _Ukrainian(),
+        'ar' => const _Arabic(),
+        _ => const DefaultHtmlEmailLocalizations(),
+      };
+
+  /// Languages translated by the built-in delegate.
+  static const supportedLocales = [
+    Locale('en'),
+    Locale('ru'),
+    Locale('uk'),
+    Locale('ar'),
+  ];
+
+  /// Supplies localized message strings through Flutter's localization API.
   static const LocalizationsDelegate<HtmlEmailLocalizations> delegate =
       _DefaultDelegate();
 }
@@ -73,10 +91,91 @@ class _DefaultDelegate extends LocalizationsDelegate<HtmlEmailLocalizations> {
 
   @override
   Future<HtmlEmailLocalizations> load(Locale locale) =>
-      SynchronousFuture(const DefaultHtmlEmailLocalizations());
+      SynchronousFuture(DefaultHtmlEmailLocalizations.forLocale(locale));
 
   @override
   bool shouldReload(_DefaultDelegate old) => false;
+}
+
+class _Russian extends DefaultHtmlEmailLocalizations {
+  const _Russian();
+
+  @override
+  String get showQuotedText => 'Показать цитируемый текст';
+  @override
+  String get hideQuotedText => 'Скрыть цитируемый текст';
+  @override
+  String get showSignature => 'Показать подпись';
+  @override
+  String get hideSignature => 'Скрыть подпись';
+  @override
+  String get quote => 'Цитата';
+  @override
+  String get contentTooLarge => 'Письмо слишком большое для отображения.';
+  @override
+  String get imageBlocked => 'Изображение заблокировано';
+  @override
+  String get imageNotLoaded => 'Не удалось загрузить изображение';
+  @override
+  String get copyLinkAddress => 'Скопировать адрес ссылки';
+  @override
+  String get copyEmailAddress => 'Скопировать адрес электронной почты';
+  @override
+  String get copyPhoneNumber => 'Скопировать номер телефона';
+}
+
+class _Ukrainian extends DefaultHtmlEmailLocalizations {
+  const _Ukrainian();
+
+  @override
+  String get showQuotedText => 'Показати цитований текст';
+  @override
+  String get hideQuotedText => 'Приховати цитований текст';
+  @override
+  String get showSignature => 'Показати підпис';
+  @override
+  String get hideSignature => 'Приховати підпис';
+  @override
+  String get quote => 'Цитата';
+  @override
+  String get contentTooLarge => 'Лист завеликий для відображення.';
+  @override
+  String get imageBlocked => 'Зображення заблоковано';
+  @override
+  String get imageNotLoaded => 'Не вдалося завантажити зображення';
+  @override
+  String get copyLinkAddress => 'Скопіювати адресу посилання';
+  @override
+  String get copyEmailAddress => 'Скопіювати адресу електронної пошти';
+  @override
+  String get copyPhoneNumber => 'Скопіювати номер телефону';
+}
+
+class _Arabic extends DefaultHtmlEmailLocalizations {
+  const _Arabic();
+
+  @override
+  String get showQuotedText => 'إظهار النص المقتبس';
+  @override
+  String get hideQuotedText => 'إخفاء النص المقتبس';
+  @override
+  String get showSignature => 'إظهار التوقيع';
+  @override
+  String get hideSignature => 'إخفاء التوقيع';
+  @override
+  String get quote => 'اقتباس';
+  @override
+  String get contentTooLarge => 'حجم الرسالة كبير جدًا ولا يمكن عرضها.';
+  @override
+  String get imageBlocked => 'تم حظر الصورة';
+  @override
+  String get imageNotLoaded => 'تعذّر تحميل الصورة';
+  @override
+  String get copyLinkAddress => 'نسخ عنوان الرابط';
+  @override
+  String get copyEmailAddress => 'نسخ عنوان البريد الإلكتروني';
+  @override
+  String get copyPhoneNumber => 'نسخ رقم الهاتف';
 }
 
 @internal

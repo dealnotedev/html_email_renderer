@@ -28,7 +28,7 @@ class HtmlAria {
   bool get presentation => role == 'none' || role == 'presentation';
 
   String? name(HtmlDocumentOrder order) =>
-      order.nameFor(labelledBy) ??
+      order.nameFor(labelledBy, _referencedImageName) ??
       (label == null ? null : boundedSemanticsText(label!, 1024));
 
   static int? _levelOf(String? value) {
@@ -50,12 +50,22 @@ typedef HtmlLinkSemantics = ({
 
 typedef HtmlImageSemantics = ({String? name, String? tooltip});
 
-HtmlImageSemantics htmlImageName(dom.Element element, HtmlDocumentOrder order) {
+// Do not follow another aria-labelledby inside a referenced label. The
+// image may reference itself or another element in the same label.
+String? _referencedImageName(dom.Element image) =>
+    htmlImageName(image, null).name;
+
+HtmlImageSemantics htmlImageName(
+  dom.Element element,
+  HtmlDocumentOrder? order,
+) {
   final aria = HtmlAria.of(element);
   if (aria.hidden || aria.presentation) return (name: null, tooltip: null);
   final title = _present(element.attributes['title']);
   final alt = element.attributes['alt'];
-  final name = aria.name(order) ?? (alt == '' ? null : _present(alt) ?? title);
+  final name =
+      (order == null ? aria.label : aria.name(order)) ??
+      (alt == '' ? null : _present(alt) ?? title);
   return (name: name, tooltip: name == title ? null : title);
 }
 

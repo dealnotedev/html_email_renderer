@@ -46,16 +46,19 @@ class HtmlDocumentOrder {
     return index == null ? null : (index, offset);
   }
 
-  String? nameFor(List<String> ids) {
+  String? nameFor(List<String> ids, String? Function(dom.Element) imageName) {
     final parts = [
       for (final id in ids.take(16))
         if (_ids.containsKey(id))
-          _labels.putIfAbsent(id, () => _labelOf(_ids[id]!)),
+          _labels.putIfAbsent(id, () => _labelOf(_ids[id]!, imageName)),
     ].where((part) => part.isNotEmpty).join(' ');
     return parts.isEmpty ? null : boundedSemanticsText(parts, 1024);
   }
 
-  static String _labelOf(dom.Element element) {
+  static String _labelOf(
+    dom.Element element,
+    String? Function(dom.Element) imageName,
+  ) {
     final text = StringBuffer();
     final stack = Queue<Iterator<dom.Node>>()..add([element].iterator);
     while (stack.isNotEmpty && text.length < 512) {
@@ -67,6 +70,13 @@ class HtmlDocumentOrder {
       final node = siblings.current;
       if (node is dom.Text) {
         text.write(boundedSemanticsText(node.data, 512 - text.length));
+      } else if (node is dom.Element && node.localName == 'img') {
+        final name = imageName(node);
+        if (name != null) {
+          if (text.isNotEmpty) text.write(' ');
+          text.write(boundedSemanticsText(name, 512 - text.length));
+          if (text.length < 512) text.write(' ');
+        }
       } else if (node is dom.Element &&
           !const {'script', 'style', 'template'}.contains(node.localName) &&
           node.nodes.isNotEmpty) {
