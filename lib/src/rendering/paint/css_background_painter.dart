@@ -109,13 +109,15 @@ CssLayerTiling? cssLayerTiling(
   var tile = layer.size.resolve(area, intrinsic);
   final repeat = layer.repeat;
   // `round`: rescale so a whole number of tiles fills the area; an `auto`
-  // other side keeps the image's ratio.
+  // other side keeps a bitmap's intrinsic ratio. A gradient has no
+  // intrinsic ratio, so its auto side still fills the positioning area.
   final autoHeight = layer.size.keyword == null && layer.size.height == null;
   final autoWidth = layer.size.keyword == null && layer.size.width == null;
   if (repeat.x == CssRepeat.round && tile.width > 0 && area.width > 0) {
     final count = math.max(1, (area.width / tile.width).round());
     final width = area.width / count;
-    final height = repeat.y != CssRepeat.round && autoHeight
+    final height =
+        intrinsic != null && repeat.y != CssRepeat.round && autoHeight
         ? tile.height * width / tile.width
         : tile.height;
     tile = Size(width, height);
@@ -123,7 +125,7 @@ CssLayerTiling? cssLayerTiling(
   if (repeat.y == CssRepeat.round && tile.height > 0 && area.height > 0) {
     final count = math.max(1, (area.height / tile.height).round());
     final height = area.height / count;
-    final width = repeat.x != CssRepeat.round && autoWidth
+    final width = intrinsic != null && repeat.x != CssRepeat.round && autoWidth
         ? tile.width * height / tile.height
         : tile.width;
     tile = Size(width, height);
@@ -326,7 +328,13 @@ void _paintGradient(
     );
     return;
   }
-  for (final rect in tiling.tilesIn(area)) {
+  final tiles = tiling.tilesIn(area);
+  if (tiles.length > 1 && tiling.isContiguous) {
+    // Antialiasing both sides of a shared fractional edge lets the
+    // backdrop through as a seam. The layer clip still shapes its corners.
+    paint.isAntiAlias = false;
+  }
+  for (final rect in tiles) {
     final visible = rect.intersect(area);
     if (visible.isEmpty) continue;
     canvas.save();

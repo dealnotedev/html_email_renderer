@@ -25,7 +25,9 @@ class HtmlImageVisibility {
   final _offsets = <HtmlImageSlotHandle, Rect>{};
   final _distances = <HtmlImageSlotHandle, double>{};
   final _decoding = <HtmlImageSlotHandle>{};
-  final _budgetEvictions = <HtmlImageSlotHandle>{};
+  // Remember only a released frame's cost, never its pixels. A new scroll
+  // offset can change the priority of a banner without making room for it.
+  final _releasedBytes = <HtmlImageSlotHandle, int>{};
   RenderBox? _root;
   ScrollableState? _scrollable;
   bool _offsetsDirty = true;
@@ -62,7 +64,6 @@ class HtmlImageVisibility {
 
   void _scrolled() {
     _holdOffscreen = false;
-    _budgetEvictions.clear();
     schedule();
   }
 
@@ -97,13 +98,12 @@ class HtmlImageVisibility {
     _offsets.remove(slot);
     _distances.remove(slot);
     _decoding.remove(slot);
-    _budgetEvictions.remove(slot);
+    _releasedBytes.remove(slot);
   }
 
   /// Something was laid out again: the cached offsets are stale.
   void markLayout() {
     _offsetsDirty = true;
-    _budgetEvictions.clear();
     schedule();
   }
 
@@ -131,7 +131,13 @@ class HtmlImageVisibility {
   }
 
   void _release(HtmlImageSlotHandle slot) {
-    if (_decoding.remove(slot)) slot.setReleased(true);
+    final bytes = slot.decodedBytes;
+    // A warm Flutter cache can deliver a bitmap before we open its gate.
+    if (!_decoding.remove(slot) && bytes == 0) return;
+    if (scope.loading.maxDecodedBytes != null && bytes > 0) {
+      _releasedBytes[slot] = bytes;
+    }
+    slot.setReleased(true);
   }
 
   void _decode(HtmlImageSlotHandle slot) {
@@ -191,40 +197,61 @@ class HtmlImageVisibility {
       if (!slot.defersDecode) continue;
       // Between the two distances an image keeps its state.
       if (!loading.deferDecoding ||
-          (distance <= decodeDistance &&
-              (distance == 0 || !_budgetEvictions.contains(slot)))) {
+          distance == 0 ||
+          (distance <= decodeDistance && loading.maxDecodedBytes == null)) {
         _decode(slot);
       } else if (distance > loading.releaseDistance) {
         _release(slot);
       }
     }
-    _applyBudget(loading.maxDecodedBytes);
+    _applyBudget(loading.maxDecodedBytes, decodeDistance);
   }
 
-  /// Releases the images farthest from the viewport (never visible ones)
-  /// until the decoded bytes fit [budget].
-  void _applyBudget(int? budget) {
+  /// Admit the nearest offscreen frames after accounting for visible ones.
+  /// A released frame competes at its last known cost. Opening its gate
+  /// just to evict it again can trigger a fresh decode on every scroll.
+  void _applyBudget(int? budget, double decodeDistance) {
     if (budget == null) return;
-    var total = 0;
+    var remaining = budget;
+    var requested = 0;
     final candidates = <HtmlImageSlotHandle>[];
     for (final slot in _boxes.keys) {
-      if (!_decoding.contains(slot)) continue;
-      total += slot.decodedBytes;
-      if (slot.defersDecode && (_distances[slot] ?? 0) > 0) {
+      final distance = _distances[slot] ?? 0;
+      final cost = _cost(slot);
+      if (distance == 0 || !slot.defersDecode) {
+        remaining -= cost;
+      } else if (_decoding.contains(slot) ||
+          slot.decodedBytes > 0 ||
+          distance <= decodeDistance) {
+        requested += cost;
         candidates.add(slot);
       }
     }
-    if (total <= budget) return;
-    candidates.sort(
-      (a, b) => (_distances[b] ?? 0).compareTo(_distances[a] ?? 0),
-    );
+    if (remaining > 0 && requested >= remaining) {
+      candidates.sort((a, b) {
+        final order = _distances[a]!.compareTo(_distances[b]!);
+        if (order != 0 || _decoding.contains(a) == _decoding.contains(b)) {
+          return order;
+        }
+        return _decoding.contains(a) ? -1 : 1;
+      });
+    }
     for (final slot in candidates) {
-      if (total <= budget) break;
-      total -= slot.decodedBytes;
-      _budgetEvictions.add(slot);
-      _release(slot);
+      final cost = _cost(slot);
+      if (remaining > 0 && cost <= remaining) {
+        remaining -= cost;
+        _decode(slot);
+      } else {
+        // Leave in-flight frames alone until their first size is known.
+        // Never keep a farther frame at the expense of a nearer one.
+        remaining = 0;
+        if (slot.decodedBytes > 0) _release(slot);
+      }
     }
   }
+
+  int _cost(HtmlImageSlotHandle slot) =>
+      slot.decodedBytes > 0 ? slot.decodedBytes : _releasedBytes[slot] ?? 0;
 
   /// Stops listening.
   void dispose() {
@@ -236,7 +263,7 @@ class HtmlImageVisibility {
     _offsets.clear();
     _distances.clear();
     _decoding.clear();
-    _budgetEvictions.clear();
+    _releasedBytes.clear();
   }
 }
 

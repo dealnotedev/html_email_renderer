@@ -261,6 +261,28 @@ class ImageHandler extends HtmlElementHandler {
     final cssMaxHeight = _dimension(context, style.maxHeight);
 
     final runtime = HtmlImageRuntime();
+    // Size the content, not its border and padding. The same intrinsic
+    // hint keeps the placeholder, pending image and failed tile aligned.
+    Size? fallbackSize;
+    if (pendingRatio != null && pendingRatio.isFinite && pendingRatio > 0) {
+      if (width == null && widthFactor == null && height != null) {
+        final w = height * pendingRatio;
+        if (w.isFinite && w > 0) fallbackSize = Size(w, height);
+      } else if (height == null && (width != null || widthFactor != null)) {
+        final w = width ?? pendingRatio;
+        final h = w / pendingRatio;
+        if (h.isFinite && h > 0) fallbackSize = Size(w, h);
+      }
+    }
+
+    Widget reserveBox(Widget content) => fallbackSize == null
+        ? content
+        : HtmlPendingImage(
+            intrinsicSize: fallbackSize,
+            width: width,
+            height: height,
+            child: content,
+          );
 
     Widget child;
     var pending = false;
@@ -314,6 +336,7 @@ class ImageHandler extends HtmlElementHandler {
         // CSS `object-fit` defaults to `fill`: a box with another aspect ratio
         // than the bitmap stretches it.
         fit: style.objectFit ?? BoxFit.fill,
+        alignment: style.objectPosition ?? Alignment.center,
         semanticLabel: imageSemantics.name,
         semanticTooltip: imageSemantics.tooltip,
         animation: config.accessibility.imageAnimation,
@@ -331,6 +354,9 @@ class ImageHandler extends HtmlElementHandler {
           width: width,
           height: height,
           widthFactor: widthFactor,
+          hasRatio:
+              (width != null || widthFactor != null) &&
+              (fixedRatio != null || pendingRatio != null),
         ),
         options: HtmlImageSlotOptions(
           info: info,
@@ -341,6 +367,7 @@ class ImageHandler extends HtmlElementHandler {
               widthFactor != null ||
               fixedRatio != null,
           intrinsicHint: hint == null ? null : hint / scale,
+          fallbackSize: fallbackSize,
           loadingBuilder: config.imageLoadingBuilder,
           onError: config.onImageError,
           svgBuilder: config.svgBuilder,
@@ -386,12 +413,29 @@ class ImageHandler extends HtmlElementHandler {
         widthFactor = null;
         fixedRatio = null;
         pendingRatio = null;
+      } else if (mapped) {
+        child = reserveBox(child);
       }
       // A scale-down placeholder can shrink to any width, so its alt text
       // must not make fit-to-width shrink the whole message.
       if (config.overflow == HtmlOverflowStrategy.fitToWidth) {
         child = FitToWidthMinContentExempt(child: child);
       }
+    } else if (fallbackSize != null) {
+      // A missing inline attachment has no provider to emit an error.
+      // Keep its declared area and fit the alternate text inside it.
+      child = reserveBox(
+        _failureOf(
+          style,
+          context.buildContext,
+          alt,
+          imageSemantics,
+          width: width,
+          height: height,
+          widthFactor: widthFactor,
+          hasRatio: true,
+        ),
+      );
     } else {
       child = _fallbackOf(style, alt);
     }
@@ -503,7 +547,11 @@ class ImageHandler extends HtmlElementHandler {
     // authors rely on it.) Also applies when only a percent width is given
     // (`width:100%`/`width="100%"` with no pixel size) so the image fills its
     // container instead of sitting at its natural bitmap width.
+    // In fit-to-width mode keep the image inside its link. Painting past a
+    // narrower anchor leaves part of the banner untappable and can make
+    // its painted width shrink the entire message.
     final fixedAnchorOverflow =
+        config.overflow != HtmlOverflowStrategy.fitToWidth &&
         relativePadding == null &&
         width != null &&
         widthFactor == null &&
@@ -557,6 +605,9 @@ class ImageHandler extends HtmlElementHandler {
         maxWidth: sizeWidthCap,
         maxWidthFactor: maxWidthFactor,
         maxWidthExtra: borderBox ? 0 : sizingInsets.horizontal,
+        heightCapFrame: cssMaxHeight != null || config.maxImageHeight != null
+            ? sizingInsets.collapsedSize
+            : null,
         relativePadding: relativePadding,
         aspectRatio: height == null ? fixedRatio : null,
         pendingRatio: pendingRatio,
@@ -920,6 +971,7 @@ class ImageHandler extends HtmlElementHandler {
     required double? width,
     required double? height,
     required double? widthFactor,
+    required bool hasRatio,
   }) =>
       (context, error, _) =>
           errorBuilder?.call(context, info, error) ??
@@ -931,6 +983,7 @@ class ImageHandler extends HtmlElementHandler {
             width: width,
             height: height,
             widthFactor: widthFactor,
+            hasRatio: hasRatio,
           );
 
   /// The vertical margins of a block image: negative ones pull the boxes
@@ -1412,8 +1465,9 @@ class ImageHandler extends HtmlElementHandler {
     required double? width,
     required double? height,
     required double? widthFactor,
+    required bool hasRatio,
   }) {
-    if (height == null) {
+    if (height == null && !hasRatio) {
       final fallback = _fallbackOf(style, alt);
       return Builder(
         builder: (context) => Semantics(
@@ -1615,6 +1669,7 @@ class _MaxWidthFull extends SingleChildRenderObjectWidget {
     this.pendingRatio,
     this.maxWidthFactor,
     this.maxWidthExtra = 0,
+    this.heightCapFrame,
     this.relativePadding,
     required this.reservePendingHeight,
     required Widget child,
@@ -1628,6 +1683,10 @@ class _MaxWidthFull extends SingleChildRenderObjectWidget {
   final double? maxWidth;
   final double? maxWidthFactor;
   final double maxWidthExtra;
+
+  /// Fixed padding and borders when CSS or the host caps the height.
+  /// A flex item can have a bounded height without an image height cap.
+  final Size? heightCapFrame;
   final _RelativeImagePadding? relativePadding;
 
   /// A CSS `aspect-ratio` (width / height) that fixes the height from the
@@ -1650,6 +1709,7 @@ class _MaxWidthFull extends SingleChildRenderObjectWidget {
     maxWidth,
     maxWidthFactor,
     maxWidthExtra,
+    heightCapFrame,
     relativePadding,
     aspectRatio,
     pendingRatio,
@@ -1668,6 +1728,7 @@ class _MaxWidthFull extends SingleChildRenderObjectWidget {
       ..maxWidth = maxWidth
       ..maxWidthFactor = maxWidthFactor
       ..maxWidthExtra = maxWidthExtra
+      ..heightCapFrame = heightCapFrame
       ..relativePadding = relativePadding
       ..aspectRatio = aspectRatio
       ..pendingRatio = pendingRatio
@@ -1683,6 +1744,7 @@ class _RenderMaxWidthFull extends RenderShiftedBox {
     this._maxWidth,
     this._maxWidthFactor,
     this._maxWidthExtra,
+    this._heightCapFrame,
     this._relativePadding,
     this._aspectRatio,
     this._pendingRatio,
@@ -1695,6 +1757,7 @@ class _RenderMaxWidthFull extends RenderShiftedBox {
   double? _maxWidth;
   double? _maxWidthFactor;
   double _maxWidthExtra;
+  Size? _heightCapFrame;
   _RelativeImagePadding? _relativePadding;
   double? _aspectRatio;
   double? _pendingRatio;
@@ -1733,6 +1796,12 @@ class _RenderMaxWidthFull extends RenderShiftedBox {
   set maxWidthFactor(double? value) {
     if (value == _maxWidthFactor) return;
     _maxWidthFactor = value;
+    markNeedsLayout();
+  }
+
+  set heightCapFrame(Size? value) {
+    if (value == _heightCapFrame) return;
+    _heightCapFrame = value;
     markNeedsLayout();
   }
 
@@ -1866,11 +1935,25 @@ class _RenderMaxWidthFull extends RenderShiftedBox {
       width = constraints.maxWidth;
     }
     // A height cap must shrink the width too, preserving the image's aspect.
-    final ratio = _ratio(insets);
-    if (ratio > 0 &&
-        constraints.maxHeight.isFinite &&
-        width / ratio > constraints.maxHeight) {
-      width = constraints.maxHeight * ratio;
+    if (constraints.hasBoundedHeight && width > 0) {
+      final ratio = _ratio(insets);
+      final frame = _heightCapFrame;
+      if (ratio > 0 && width / ratio > constraints.maxHeight) {
+        width = constraints.maxHeight * ratio;
+      } else if (ratio == 0 &&
+          _naturalHeight == null &&
+          frame != null &&
+          width > frame.width &&
+          (_pendingRatio != null || _pending)) {
+        // With height:auto the decoded bitmap takes precedence over
+        // the attributes. Measure it before imposing the height cap.
+        final height =
+            (child?.getMaxIntrinsicHeight(width) ?? 0) - frame.height;
+        final available = math.max(0.0, constraints.maxHeight - frame.height);
+        if (height > available) {
+          width = frame.width + (width - frame.width) * (available / height);
+        }
+      }
     }
     // A `min-width` enlarges the image; its height follows the ratio.
     if (width < constraints.minWidth) width = constraints.minWidth;

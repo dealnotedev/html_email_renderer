@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+export 'reader_links.dart';
+
 /// Completes the host text-action queries from SelectableRegion during fuzzing.
 /// The headless test engine has no Android text-processing service to answer
 /// them. An unanswered request can retain an entire unmounted widget tree.

@@ -42,8 +42,8 @@ const kEncodedPixelPnged357 =
     'VR42mNk+M/wHwAF/gL+XQwAAAAASUVORK5CYII=';
 
 const kEncoded4By2Png =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAABytg0kAAAAEklEQ'
-    'VR42mNk+M9Qz0BkYBxVSFQFAJ3rA/2gC1ABAAAAAElFTkSuQmCC';
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEElEQ'
+    'VR4nGNg+M9Qj4LRBQDJGgvxGO4+jAAAAABJRU5ErkJggg==';
 
 const kGreenPixelPng =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ'

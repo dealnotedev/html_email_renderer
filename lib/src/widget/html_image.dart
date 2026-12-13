@@ -37,6 +37,7 @@ class HtmlImageSlotOptions {
     this.scope,
     this.reservesBox = false,
     this.intrinsicHint,
+    this.fallbackSize,
     this.loadingBuilder,
     this.onError,
     this.svgBuilder,
@@ -57,6 +58,10 @@ class HtmlImageSlotOptions {
   /// The image's intrinsic size in logical px, when known before it decodes
   /// (a host hint or a remembered size).
   final Size? intrinsicHint;
+
+  /// Provisional size derived from an authored ratio and one dimension.
+  /// A resolver hint, remembered size or image header takes precedence.
+  final Size? fallbackSize;
 
   /// Builds the loading widget.
   final HtmlImageLoadingBuilder? loadingBuilder;
@@ -658,7 +663,7 @@ class _HtmlImageSlotState extends State<_HtmlImageSlot>
   Widget _pending(BuildContext context, Widget? child) {
     final options = widget.options;
     final loading = options.loadingBuilder;
-    final intrinsic = _intrinsic;
+    final intrinsic = _intrinsic ?? options.fallbackSize;
     final info = options.info;
     final showsLoading =
         loading != null &&
@@ -701,6 +706,27 @@ class _HtmlImageSlotState extends State<_HtmlImageSlot>
   }
 
   Widget _failure(BuildContext context, Object error, StackTrace? stack) {
+    Widget fallback(BuildContext context) {
+      final content =
+          widget.errorBuilder?.call(
+            context,
+            htmlPublicImageError(error),
+            stack,
+          ) ??
+          const SizedBox.shrink();
+      final size = widget.options.fallbackSize;
+      return HtmlImageFailure(
+        child: size == null
+            ? content
+            : HtmlPendingImage(
+                intrinsicSize: _intrinsic ?? size,
+                width: widget.width,
+                height: widget.height,
+                child: content,
+              ),
+      );
+    }
+
     if (error is HtmlSvgPayload) {
       final builder = widget.options.svgBuilder;
       final info = widget.options.info;
@@ -709,27 +735,11 @@ class _HtmlImageSlotState extends State<_HtmlImageSlot>
           bytes: error.bytes,
           info: info,
           builder: builder,
-          fallback: (context) => HtmlImageFailure(
-            child:
-                widget.errorBuilder?.call(
-                  context,
-                  htmlPublicImageError(error),
-                  stack,
-                ) ??
-                const SizedBox.shrink(),
-          ),
+          fallback: fallback,
         );
       }
     }
-    return HtmlImageFailure(
-      child:
-          widget.errorBuilder?.call(
-            context,
-            htmlPublicImageError(error),
-            stack,
-          ) ??
-          const SizedBox.shrink(),
-    );
+    return fallback(context);
   }
 
   @override

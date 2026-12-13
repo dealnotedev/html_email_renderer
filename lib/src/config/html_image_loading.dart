@@ -55,8 +55,10 @@ class HtmlImageLoading {
   /// between the two while the reader scrolls back and forth.
   final double releaseDistance;
 
-  /// The most decoded bitmap memory (width x height x 4 bytes per image) one
-  /// view keeps, or null for no budget.
+  /// Target decoded bitmap memory (width x height x 4 bytes per image) for
+  /// this view, or null for no budget. Visible images can exceed this target.
+  /// With deferred decoding, nearby images share the remaining space.
+  /// Encoded bytes and Flutter's shared image cache are outside this budget.
   final int? maxDecodedBytes;
 
   @override
