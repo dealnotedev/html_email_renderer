@@ -255,6 +255,219 @@ void main() {
     expect(tester.getSize(find.byWidget(box)).width, lessThan(300));
   });
 
+  testWidgets('links around display:block pictures stay in one line', (
+    tester,
+  ) async {
+    // Social icons and logos in most templates. Chrome (400px): four 32px
+    // icons in the middle of the line, and only they are the links.
+    final taps = <String>[];
+    String link(String style, String picture, [int id = 0]) =>
+        '<a href="https://example.com/$id" style="display:inline-block;$style">'
+        '<img src="$kBlack12By12Png" style="display:block;$picture"></a>';
+    Future<List<Rect>> pictures(String html) async {
+      await tester.pumpWidget(
+        renderFixHost(
+          html,
+          width: 400,
+          config: HtmlRenderConfig(
+            links: HtmlLinkCallbacks(onTap: (link) => taps.add(link.url)),
+          ),
+        ),
+      );
+      final origin = tester.getTopLeft(find.byType(HtmlEmailView));
+      return [
+        for (final image in find.byType(RawImage).evaluate())
+          tester.getRect(find.byWidget(image.widget)).shift(-origin),
+      ];
+    }
+
+    const icon = 'width:32px;height:32px';
+    final icons = await pictures(
+      '<div style="text-align:center;font-size:0">'
+      '${[for (var i = 0; i < 4; i++) link('margin:0 6px', icon, i)].join()}'
+      '</div>',
+    );
+    expect(icons, [
+      for (final left in [118.0, 162.0, 206.0, 250.0])
+        Rect.fromLTWH(left, icons.first.top, 32, 32),
+    ]);
+    final origin = tester.getTopLeft(find.byType(HtmlEmailView));
+    await tester.tapAt(origin + icons[2].center);
+    await tester.tapAt(origin + Offset(20, icons.first.center.dy));
+    expect(taps, ['https://example.com/2']);
+    // A label makes the link as wide as it is, the icon in its middle.
+    final labelled = await pictures(
+      '<div style="text-align:center"><a href="https://example.com/" '
+      'style="display:inline-block"><img src="$kBlack12By12Png" '
+      'style="display:block;$icon"><span style="display:block">'
+      'A label below</span></a></div>',
+    );
+    expect(labelled.single.left, inExclusiveRange(100, 180));
+    // A banner still fills a narrow view.
+    final banner = await pictures(link('', 'width:600px;max-width:100%'));
+    expect(banner.single.width, 400);
+  });
+
+  for (final overflow in HtmlOverflowStrategy.values) {
+    testWidgets('a linked banner in a table cell fits a narrow view '
+        '(${overflow.name})', (tester) async {
+      // Like the banner without the link around it: a picture asks a table
+      // for no width, or it is cut, and `fitToWidth` shrinks the text to it.
+      const image =
+          '<img src="$kBlack12By12Png" width="600" height="200" '
+          'style="display:block">';
+      Future<(Size, double)> sizes(String content) async {
+        await tester.pumpWidget(
+          renderFixHost(
+            '<table width="100%" cellpadding="0" cellspacing="0"><tr><td>'
+            '$content</td></tr></table><p>Text below</p>',
+            width: 320,
+            config: HtmlRenderConfig(overflow: overflow),
+          ),
+        );
+        return (
+          tester.getRect(find.byType(RawImage)).size,
+          tester
+              .getRect(
+                find.byWidget(renderFixRichContaining(tester, 'Text below')!),
+              )
+              .height,
+        );
+      }
+
+      final plain = await sizes(image);
+      expect(plain.$1.width, 320);
+      for (final inner in [image, '<div>$image</div>']) {
+        final linked = await sizes(
+          '<a href="https://example.com/" style="display:inline-block">'
+          '$inner</a>',
+        );
+        expect(linked.$1.width, 320, reason: inner);
+        expect(linked.$2, closeTo(plain.$2, 0.01), reason: inner);
+      }
+    });
+  }
+
+  testWidgets('a responsive picture above a label keeps its width in a link', (
+    tester,
+  ) async {
+    // Chrome (400px): the link is as wide as the 12px picture or the label.
+    Future<Size> picture(String style, String below) async {
+      await tester.pumpWidget(
+        renderFixHost(
+          '<div><a href="https://example.com/" style="display:inline-block">'
+          '<img src="$kBlack12By12Png" style="display:block;$style">'
+          '$below</a></div>',
+          width: 400,
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      return tester.getSize(find.byType(RawImage));
+    }
+
+    for (final style in [
+      'max-width:100%',
+      'max-width:100%;height:auto',
+      'width:100%',
+    ]) {
+      for (final below in [
+        '',
+        '<br>',
+        '<div></div>',
+        '<div style="font-size:8px">.</div>',
+      ]) {
+        expect(
+          await picture(style, below),
+          const Size(12, 12),
+          reason: '$style $below',
+        );
+      }
+    }
+    expect(
+      (await picture('width:100%', '<div>A label below</div>')).width,
+      inExclusiveRange(30, 200),
+    );
+  });
+
+  testWidgets('a link shrinks to its blocks within its min-width', (
+    tester,
+  ) async {
+    Future<double> widthOf(String style, String content) async {
+      await tester.pumpWidget(
+        renderFixHost(
+          '<div><a href="https://example.com/" style="display:inline-block;'
+          'background:#0066cc;$style">$content</a></div>',
+          width: 400,
+        ),
+      );
+      final box = find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color ==
+                const Color(0xFF0066CC),
+      );
+      return tester.getSize(box).width;
+    }
+
+    const lines = '<div>One</div><div>Two more</div>';
+    final natural = await widthOf('', lines);
+    expect(natural, inExclusiveRange(20, 150));
+    expect(await widthOf('min-width:200px', lines), 200);
+    // The cap is no reason to give up the minimum.
+    expect(await widthOf('min-width:200px;max-width:300px', lines), 200);
+    // A share of the line, which the box takes as a whole.
+    expect(await widthOf('min-width:100%', lines), 400);
+    // Two equal columns, both as wide as the wider item, and three where one
+    // counts twice.
+    String grid(String columns, String items) =>
+        '<div style="display:grid;grid-template-columns:$columns">$items</div>';
+    final two = await widthOf('', grid('1fr 1fr', lines));
+    expect(two, closeTo(natural * 2, 1));
+    expect(
+      await widthOf('', grid('1fr 2fr', '<div>One</div>$lines')),
+      greaterThan(natural),
+    );
+    expect(
+      await widthOf('', grid('50% 50%', '<div>Two more</div>' * 2)),
+      closeTo(natural * 2, 1),
+    );
+  });
+
+  testWidgets('links side by side are copied one after the other', (
+    tester,
+  ) async {
+    final controller = HtmlEmailController();
+    addTearDown(controller.dispose);
+    String card(String name) =>
+        '<a href="https://example.com/" style="display:inline-block">'
+        '<div>$name title</div><div>$name text</div></a>';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            child: HtmlEmailView(
+              html: '<div>${card('First')} ${card('Second')}</div>',
+              controller: controller,
+            ),
+          ),
+        ),
+      ),
+    );
+    controller.selectAll();
+    await tester.pump();
+    expect(
+      controller.selectedText,
+      'First title\nFirst text Second title\nSecond text',
+    );
+  });
+
   testWidgets('fixed-width column does not collapse the auto column', (
     tester,
   ) async {

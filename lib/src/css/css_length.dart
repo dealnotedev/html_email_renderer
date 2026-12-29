@@ -248,6 +248,9 @@ class CssLength {
         final width = viewportWidth;
         final height = viewportHeight ?? viewportWidth;
         if (width == null || height == null) return fallback;
+        if (unit != CssLengthUnit.vh || viewportHeight == null) {
+          CssViewportWidthUse.count++;
+        }
         final base = switch (unit) {
           CssLengthUnit.vw => width,
           CssLengthUnit.vh => height,
@@ -261,7 +264,7 @@ class CssLength {
               rootFontSize: rootFontSize,
               percentBase: percentBase,
               viewportWidth: viewportWidth,
-              viewportHeight: viewportHeight ?? viewportWidth,
+              viewportHeight: viewportHeight,
             ) ??
             fallback;
     }
@@ -301,7 +304,7 @@ class CssLength {
           fontSize: fontSize,
           rootFontSize: rootFontSize,
           viewportWidth: viewportWidth,
-          viewportHeight: viewportHeight ?? viewportWidth,
+          viewportHeight: viewportHeight,
         );
         if (!simplified.isContextDependent) {
           return CssLength(simplified.evaluate() ?? 0, CssLengthUnit.px);

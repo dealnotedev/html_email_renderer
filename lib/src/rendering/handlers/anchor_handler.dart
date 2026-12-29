@@ -12,7 +12,9 @@ import '../html_link_info.dart';
 import '../text_wrapping.dart';
 import '../builder/inline_flow.dart' show InlineWrap;
 import '../html_render_context.dart';
+import '../layout/inline_selection.dart';
 import '../layout/inline_text_scale.dart';
+import '../layout/intrinsic_sizing.dart' show CssShrinkToFit;
 import '../layout/percent_boxes.dart';
 import '../fragment_targets.dart';
 import '../link_gestures.dart';
@@ -222,10 +224,6 @@ class AnchorHandler extends HtmlElementHandler {
               )
             : soleWidget;
       } else if (hasBlock) {
-        // A block child (especially an email button table) already has its own
-        // shrink/fixed sizing rules. Wrapping it in IntrinsicWidth can trigger
-        // a zero-width intrinsic probe in Flutter's Table layout, collapsing
-        // the button text into a vertical line on narrow screens.
         content = context.builder.flow(children, context.style);
       } else {
         // A pill button (icon + label). Shrink the run to its content so the
@@ -234,6 +232,18 @@ class AnchorHandler extends HtmlElementHandler {
         content = IntrinsicWidth(
           child: context.builder.flow(children, context.style),
         );
+      }
+      // Blocks fill the width they are offered: a link without a width is
+      // only as wide as its picture or text (a row of `display:block` icons).
+      // A `min-width` that is a share of the line is not resolved here.
+      if (hasBlock &&
+          (context.style.width?.isAuto ?? true) &&
+          context.style.minWidth?.unit != CssLengthUnit.percent) {
+        // Links side by side are copied one after the other, not line by line.
+        if (element.text.trim().isNotEmpty) {
+          content = HtmlSelectionStructure(child: content);
+        }
+        content = CssShrinkToFit(picturesNarrow: true, child: content);
       }
       // Width and height apply to inline-block links. A decorated inline link
       // still gets its dimensions from the line box.

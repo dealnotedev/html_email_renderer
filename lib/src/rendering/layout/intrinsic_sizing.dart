@@ -606,29 +606,59 @@ class _LooseBlockHeight extends RenderProxyBox {
 /// max-content width as the least it needs.
 class CssShrinkToFit extends IntrinsicWidth {
   /// Shrinks the box to [child].
-  const CssShrinkToFit({super.key, super.child});
+  const CssShrinkToFit({super.key, this.picturesNarrow = false, super.child});
+
+  /// Whether a picture in the box narrows with the box's container, as it
+  /// does without the box: the box then asks for no width for it.
+  final bool picturesNarrow;
 
   @override
   RenderIntrinsicWidth createRenderObject(BuildContext context) =>
-      _RenderCssShrinkToFit();
+      _RenderCssShrinkToFit(picturesNarrow);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderIntrinsicWidth renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    (renderObject as _RenderCssShrinkToFit).picturesNarrow = picturesNarrow;
+  }
 }
 
 class _RenderCssShrinkToFit extends RenderIntrinsicWidth
     implements CssMinContentBox {
-  @override
-  double get minContentWidth => getMinIntrinsicWidth(double.infinity);
+  _RenderCssShrinkToFit(this._picturesNarrow);
+
+  bool _picturesNarrow;
+  set picturesNarrow(bool value) {
+    if (value == _picturesNarrow) return;
+    _picturesNarrow = value;
+    markNeedsLayout();
+  }
 
   @override
-  double computeMinIntrinsicWidth(double height) {
+  double get minContentWidth => _picturesNarrow
+      ? _minContent(double.infinity, withPictures: true)
+      : getMinIntrinsicWidth(double.infinity);
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _minContent(height, withPictures: !_picturesNarrow);
+
+  double _minContent(double height, {required bool withPictures}) {
     final child = this.child;
     if (child == null) return 0;
     return cssDryMemo(
       this,
-      #minContent,
+      (#minContent, withPictures),
       height,
       () => math.min(
         child.getMaxIntrinsicWidth(height),
-        math.max(child.getMinIntrinsicWidth(height), cssImageWidthIn(child)),
+        math.max(
+          child.getMinIntrinsicWidth(height),
+          withPictures ? cssImageWidthIn(child) : 0,
+        ),
       ),
     );
   }

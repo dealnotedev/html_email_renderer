@@ -280,8 +280,9 @@ class _RenderShrinkableMaxWidthBox extends RenderProxyBox {
   BoxConstraints _childConstraints(BoxConstraints constraints) {
     final cap = _cap(constraints);
     return BoxConstraints(
-      minWidth: 0,
-      maxWidth: cap,
+      // The `min-width` around it wins over the cap.
+      minWidth: constraints.minWidth,
+      maxWidth: math.max(constraints.minWidth, cap),
       minHeight: constraints.minHeight,
       maxHeight: constraints.maxHeight,
     );

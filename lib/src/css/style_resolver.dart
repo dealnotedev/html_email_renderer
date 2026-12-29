@@ -10,6 +10,7 @@ import 'css_background_values.dart';
 import 'css_declaration_expander.dart';
 import 'css_declaration_mapper.dart';
 import 'css_length.dart';
+import 'css_math.dart' show CssViewportWidthUse;
 import 'css_parser.dart';
 import 'css_property_registry.dart';
 import 'css_selector.dart';
@@ -1122,6 +1123,11 @@ class StyleResolver {
         );
   }
 
+  /// Whether a style resolved so far has a length relative to the width of
+  /// the viewport (`vw`), converted to px: it holds at [availableWidth] only.
+  bool get usesViewportWidth => _usesViewportWidth;
+  bool _usesViewportWidth = false;
+
   /// Computes the full style for [element] given its parent's [inherited]
   /// (inherited-only) style.
   ///
@@ -1171,7 +1177,9 @@ class StyleResolver {
       _restore(element, entry);
     } else {
       stats.computedStyles++;
+      final uses = CssViewportWidthUse.count;
       final result = _compute(element, inherited);
+      _usesViewportWidth |= CssViewportWidthUse.count != uses;
       entry = _Resolved(
         inherited,
         key,

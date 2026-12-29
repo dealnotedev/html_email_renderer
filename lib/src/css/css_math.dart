@@ -40,6 +40,17 @@ enum CssMathType {
 /// px, `ex` and `ch` become half an `em`, viewport units keep their axis.
 enum _Unit { number, percent, px, em, rem, vw, vh, vmin, vmax, deg }
 
+/// Counts the lengths resolved against the width of the viewport: `vw`,
+/// `vmin` and `vmax`, and `vh` when the width stands for an unknown height.
+///
+/// Styles are computed synchronously, so a cascade that sees the count
+/// change around one of them knows that it holds at this width only.
+@internal
+abstract final class CssViewportWidthUse {
+  /// The lengths resolved so far.
+  static int count = 0;
+}
+
 /// Type flags: a sum of a length and a percentage has both.
 const int _tNumber = 0;
 const int _tLength = 1;
@@ -597,13 +608,21 @@ final class _Context {
       _Unit.percent => percentBase == null ? null : percentBase! / 100,
       _Unit.em => fontSize,
       _Unit.rem => rootFontSize,
-      _Unit.vw => width == null ? null : width / 100,
-      _Unit.vh => height == null ? null : height / 100,
+      _Unit.vw => width == null ? null : _ofWidth(width),
+      _Unit.vh when height != null => height / 100,
+      // The width stands for an unknown height.
+      _Unit.vh => width == null ? null : _ofWidth(width),
       _Unit.vmin =>
-        width == null || height == null ? null : math.min(width, height) / 100,
+        width == null ? null : _ofWidth(math.min(width, height ?? width)),
       _Unit.vmax =>
-        width == null || height == null ? null : math.max(width, height) / 100,
+        width == null ? null : _ofWidth(math.max(width, height ?? width)),
     };
+  }
+
+  /// 1% of [size], which depends on the width of the viewport.
+  static double _ofWidth(double size) {
+    CssViewportWidthUse.count++;
+    return size / 100;
   }
 }
 

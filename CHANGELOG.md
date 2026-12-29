@@ -39,6 +39,18 @@ Fixes:
   screens. The table around them could become as wide as their unwrapped
   content and cut off the message. A table whose cells are all
   `display: inline-block` is as wide as its content.
+- Keep `inline-block` links around `display: block` pictures, such as rows of
+  social icons and centered logos, as wide as their picture. Each one took a
+  line of its own at the left.
+- Keep pictures with a percentage `width` or `max-width` above a label or other
+  content in an `inline-block` box at their size. They could shrink to the
+  width of the label or vanish.
+- Make `inline-block` boxes around a grid with `fr` or percentage columns as
+  wide as its items, and keep their `min-width` when they also have a
+  `max-width`. The columns could be 0 px wide.
+- Resolve `vw`, `vmin`, and `vmax` lengths again when the view changes its
+  width, such as after a rotation. Fallback gutters and the choice of dark
+  theme colors follow them too.
 - Keep text above a floated table, picture, or box that is too wide to fit
   beside it. The text moved below the float.
 - Show text with a font size of its own in a `font-size: 0` block, such as the

@@ -210,14 +210,14 @@ class RenderCssGridBox extends RenderBox
   // --- Columns ---
 
   /// The min-content and max-content widths of the `auto` tracks (0 for the
-  /// others).
-  ({List<double> min, List<double> max}) _contentWidths() =>
-      cssDryMemo(this, #gridContentWidths, 0, () {
+  /// others), or of [all] tracks without a fixed width.
+  ({List<double> min, List<double> max}) _contentWidths([bool all = false]) =>
+      cssDryMemo(this, #gridContentWidths, all, () {
         final min = List<double>.filled(_tracks.length, 0);
         final max = List<double>.filled(_tracks.length, 0);
         var column = 0;
         for (var child = firstChild; child != null; child = childAfter(child)) {
-          if (_tracks[column].isAuto) {
+          if (_tracks[column].isAuto || all && _tracks[column].px == null) {
             min[column] = math.max(
               min[column],
               child.getMinIntrinsicWidth(double.infinity),
@@ -301,19 +301,32 @@ class RenderCssGridBox extends RenderBox
     if (firstChild == null) return 0;
     var width = _columnGap * (_tracks.length - 1);
     for (var i = 0; i < _tracks.length; i++) {
-      // A percentage or `fr` of an indefinite width adds nothing.
       width += _tracks[i].px ?? content[i];
     }
     return width;
   }
 
+  // A percentage or `fr` of an indefinite width adds nothing.
   @override
   double computeMinIntrinsicWidth(double height) =>
       _intrinsicWidth(_contentWidths().min);
 
+  // A box shrinks to its grid: a percentage track is as wide as its items,
+  // and an `fr` is the most that an item asks for one.
   @override
-  double computeMaxIntrinsicWidth(double height) =>
-      _intrinsicWidth(_contentWidths().max);
+  double computeMaxIntrinsicWidth(double height) {
+    final widths = [..._contentWidths(true).max];
+    var unit = 0.0;
+    for (var i = 0; i < widths.length; i++) {
+      final fr = _tracks[i].fr;
+      if (fr != null) unit = math.max(unit, widths[i] / math.max(1, fr));
+    }
+    for (var i = 0; i < widths.length; i++) {
+      final fr = _tracks[i].fr;
+      if (fr != null) widths[i] = unit * fr;
+    }
+    return _intrinsicWidth(widths);
+  }
 
   // --- Rows ---
 

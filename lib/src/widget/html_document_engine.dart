@@ -19,6 +19,7 @@ import '../config/html_image_report.dart';
 import '../config/html_image_resolver.dart';
 import '../config/html_render_config.dart';
 import '../config/html_svg.dart';
+import '../css/css_math.dart' show CssViewportWidthUse;
 import '../css/css_selector.dart';
 import '../css/css_stylesheet.dart';
 import '../css/css_user_styles.dart';
@@ -117,6 +118,7 @@ class HtmlDocumentSession {
     required this.userStyles,
     required this.width,
     required this.withoutAuthorCss,
+    required this._colorsReadWidth,
   });
 
   /// The tree builder of the build.
@@ -144,13 +146,19 @@ class HtmlDocumentSession {
   /// Whether the author CSS was dropped (exhausted selector budget).
   final bool withoutAuthorCss;
 
+  /// Whether the colour policy looked at a `vw` length, perhaps of content
+  /// the build leaves out (a folded quote).
+  final bool _colorsReadWidth;
+
   /// The canvas colour (the colour policy's, under the `html` element's
   /// background), set by [HtmlDocumentEngine.finishSession].
   Color canvas = const Color(0xffffffff);
 
-  /// Whether a decision of the build read the exact width.
+  /// Whether a decision or a length of the build read the exact width.
   bool get widthDependent =>
       tree.readsAvailableWidth ||
+      resolver.usesViewportWidth ||
+      _colorsReadWidth ||
       parsed.stylesheet.hasContainerQueries ||
       userStyles.sheet.hasContainerQueries;
 
@@ -651,6 +659,7 @@ class HtmlDocumentEngine {
         facts: parsed.facts,
       );
     }
+    final uses = CssViewportWidthUse.count;
     final colors = resolveEmailColorPolicy(
       parsed,
       width: width,
@@ -658,6 +667,7 @@ class HtmlDocumentEngine {
       brightness: inputs.brightness ?? Brightness.light,
       media: media,
     );
+    final colorsReadWidth = CssViewportWidthUse.count != uses;
     final userStyles = CssUserStyles.of(config);
     final fontAliases = _fonts.aliases(
       document: parsed,
@@ -761,6 +771,7 @@ class HtmlDocumentEngine {
       userStyles: userStyles,
       width: width,
       withoutAuthorCss: withoutAuthorCss,
+      colorsReadWidth: colorsReadWidth,
     );
   }
 

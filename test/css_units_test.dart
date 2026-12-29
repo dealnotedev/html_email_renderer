@@ -264,5 +264,118 @@ void main() {
       );
       expect(box.width, closeTo(200, 0.01));
     });
+
+    group('viewport units follow the width of the view', () {
+      Widget host(Widget view, double width) => MaterialApp(
+        home: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(width: width, height: 600, child: view),
+        ),
+      );
+      double padding(WidgetTester tester) =>
+          _rect(tester, 'Alpha').left -
+          tester.getTopLeft(find.byType(MaterialApp)).dx;
+
+      for (final (name, html) in [
+        ('inline', '<div style="padding-left:10vw">Alpha</div>'),
+        (
+          'in a rule',
+          '<style>.x{padding-left:10vw}</style><div class="x">Alpha</div>',
+        ),
+        (
+          'in a calculation',
+          '<div style="padding-left:calc(5vw + 5%)">Alpha</div>',
+        ),
+        (
+          'in a variable',
+          '<div style="--gap:10vw;padding-left:var(--gap)">Alpha</div>',
+        ),
+        ('vmin', '<div style="padding-left:10vmin">Alpha</div>'),
+      ]) {
+        testWidgets(name, (tester) async {
+          for (final width in [400.0, 250.0, 550.0, 400.0]) {
+            await tester.pumpWidget(host(HtmlEmailView(html: html), width));
+            expect(padding(tester), closeTo(width / 10, 0.01));
+          }
+        });
+      }
+
+      testWidgets('in chunks built after the width changed', (tester) async {
+        // The last paragraph is built for the first time at the new width.
+        final html =
+            '${[for (var i = 0; i < 60; i++) '<p>Paragraph $i</p>'].join()}'
+            '<p style="padding-left:10vw">Alpha</p>';
+        final scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        Widget view(double width) => host(
+          HtmlEmailScrollView(html: html, scrollController: scroll),
+          width,
+        );
+        await tester.pumpWidget(view(400));
+        expect(find.textContaining('Alpha', findRichText: true), findsNothing);
+        await tester.pumpWidget(view(250));
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(padding(tester), closeTo(25, 0.01));
+      });
+
+      testWidgets('in the decision about fallback gutters', (tester) async {
+        // A centered column: no space beside it in a narrow view.
+        const html =
+            '<div style="padding:0 max(0px, calc(50vw - 200px))">Alpha</div>';
+        const config = HtmlRenderConfig(fallbackHorizontalPadding: 16);
+        for (final view in const [
+          HtmlEmailView(html: html, config: config),
+          HtmlEmailScrollView(html: html, config: config),
+        ]) {
+          for (final (width, left) in [(600.0, 100.0), (300.0, 16.0)]) {
+            await tester.pumpWidget(host(view, width));
+            expect(padding(tester), closeTo(left, 0.01), reason: '$width');
+          }
+        }
+      });
+
+      testWidgets('in the dark theme, a folded quote included', (tester) async {
+        // Wide boxes keep the light colors of a message. The box in the
+        // folded quote is not built, but it decides too.
+        HtmlEmailColorDecision? decision;
+        final view = HtmlEmailView(
+          html:
+              '<p>Alpha</p><div class="gmail_quote"><div class="gmail_attr">'
+              'On Monday, Beta wrote:</div><blockquote class="gmail_quote">'
+              '<div style="width:60vw">Gamma</div></blockquote></div>',
+          config: HtmlRenderConfig(
+            brightness: Brightness.dark,
+            quotedText: const HtmlQuotedTextConfig(),
+            onColorDecision: (value) => decision = value,
+          ),
+        );
+        for (final (width, dark) in [(700.0, false), (300.0, true)]) {
+          await tester.pumpWidget(host(view, width));
+          expect(decision?.adapted, dark, reason: '$width');
+        }
+      });
+
+      testWidgets('and other messages are not built again', (tester) async {
+        for (final (html, builds) in [
+          ('<div style="padding-left:10px">Alpha</div>', 0),
+          ('<style>.unused{width:50vw}</style><div>Alpha</div>', 0),
+          ('<div style="min-height:100vh">Alpha</div>', 0),
+          ('<div style="min-height:calc(100vh - 9px)">Alpha</div>', 0),
+          ('<div style="font-size:calc(2vh + 1px)">Alpha</div>', 0),
+          ('<div style="box-shadow:0 calc(1vh + 1px) 2px red">Alpha</div>', 0),
+          ('<div style="padding-left:10vw">Alpha</div>', 1),
+        ]) {
+          await tester.pumpWidget(host(HtmlEmailView(html: html), 400));
+          final before = HtmlEmailView.debugDocumentBuildCount;
+          await tester.pumpWidget(host(HtmlEmailView(html: html), 390));
+          expect(
+            HtmlEmailView.debugDocumentBuildCount - before,
+            builds,
+            reason: html,
+          );
+        }
+      });
+    });
   });
 }

@@ -187,7 +187,8 @@ class HtmlInsetsEstimator {
     return _withholds = withholds;
   }
 
-  /// The resolver of the `@media` interval of [width], and its signature.
+  /// The resolver of the `@media` interval of [width] (of [width] itself once
+  /// a style had a `vw` length), and its signature.
   (StyleResolver, HtmlMediaSignature) _resolverAt(double width) {
     final environment =
         (this.media ??
@@ -198,9 +199,11 @@ class HtmlInsetsEstimator {
             .copyWith(width: width);
     final media = _breakpoints.signature(environment);
     var resolver = _resolver;
-    if (resolver == null || media != _resolverMedia) {
-      // Within one media interval the cascade is identical; only the
-      // numeric layout below depends on the exact width.
+    if (resolver == null ||
+        media != _resolverMedia ||
+        resolver.usesViewportWidth && resolver.availableWidth != width) {
+      // Within one media interval the cascade is identical; only viewport
+      // units and the numeric layout below depend on the exact width.
       resolver = _resolver = StyleResolver(
         stylesheet: document.stylesheet,
         rootStyle: HtmlStyle(

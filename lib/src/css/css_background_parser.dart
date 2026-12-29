@@ -770,7 +770,7 @@ abstract final class CssBackgroundParser {
       fontSize: context.fontSize,
       rootFontSize: context.rootFontSize,
       viewportWidth: context.viewportWidth ?? 100,
-      viewportHeight: context.viewportHeight ?? context.viewportWidth ?? 100,
+      viewportHeight: context.viewportHeight,
     );
     return parsed == null
         ? null

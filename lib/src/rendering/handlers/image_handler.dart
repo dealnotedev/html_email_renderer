@@ -1904,9 +1904,11 @@ class _RenderMaxWidthFull extends RenderShiftedBox implements CssMinContentBox {
     // For intrinsic widths a percentage has no definite containing block.
     // Absolute terms in calc() still contribute to the measured width.
     final insets = _insetsFor(double.infinity);
+    // The natural width whatever the [height]: a column asks with the height
+    // the box has in an unbounded width, which is 0 for a bitmap.
     final width =
         _contentLength(_naturalWidth, insets.horizontal) ??
-        child?.getMaxIntrinsicWidth(height) ??
+        child?.getMaxIntrinsicWidth(double.infinity) ??
         0;
     final cap = _contentLength(_maxWidth, insets.horizontal);
     final preferred =
