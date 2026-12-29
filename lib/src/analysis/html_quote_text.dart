@@ -128,17 +128,17 @@ abstract final class HtmlQuoteText {
 
   /// Whether [line] separates a forwarded message:
   /// `---------- Forwarded message ---------` (Gmail),
-  /// `-------- Forwarded Message --------` (Thunderbird) and their common
-  /// translations, or `Begin forwarded message:` (Apple Mail).
+  /// `-------- Forwarded Message --------` (Thunderbird),
+  /// `----- Forwarded Message -----` (Yahoo), `------- Forwarded Message
+  /// -------` (Proton) and their common translations, or `Begin forwarded
+  /// message:` (Apple Mail) in English, German, French, Spanish, Italian,
+  /// Portuguese, Dutch, Polish, Russian, Ukrainian, Turkish, Japanese and
+  /// Chinese.
   static bool isForwardSeparator(String line) {
     final text = _trim(line);
     if (text.isEmpty || text.length > maxLineLength) return false;
-    final lower = text.toLowerCase();
-    for (final phrase in _forwardIntroductions) {
-      if (lower == phrase || lower == '$phrase:' || lower == '$phrase :') {
-        return true;
-      }
-    }
+    final lower = _lower(text);
+    if (_forwardIntroductions.contains(_withoutColon(lower))) return true;
     final phrase = _betweenDashes(lower);
     if (phrase == null) return false;
     for (final word in _forwardWords) {
@@ -154,14 +154,15 @@ abstract final class HtmlQuoteText {
   static bool isOriginalMessageSeparator(String line) {
     final text = _trim(line);
     if (text.isEmpty || text.length > maxLineLength) return false;
-    final phrase = _betweenDashes(text.toLowerCase());
+    final phrase = _betweenDashes(_lower(text));
     return phrase != null && _originalMessagePhrases.contains(phrase);
   }
 
   /// Whether [line] starts with a "From" header label of a quoted message
-  /// header: `From:`, `Von:`, `De :`, `Da:`, `Van:`, `Od:`, `От:`,
-  /// `Från:`, `Fra:`, `Lähettäjä:`, `发件人:`, `寄件者:`, `差出人:` or
-  /// `보낸 사람:` (a full-width colon and a `*bold*` label are allowed).
+  /// header: `From:`, `Von:`, `De :`, `Da:`, `Van:`, `Od:`, `От:`, `Від:`,
+  /// `Från:`, `Fra:`, `Lähettäjä:`, `Kimden:`, `Gönderen:`, `发件人:`,
+  /// `寄件者:`, `寄件人:`, `差出人:` or `보낸 사람:` (a full-width colon and a
+  /// `*bold*` label are allowed).
   static bool isHeaderLabel(String line) {
     final label = _labelOf(line);
     return label != null && _fromLabels.contains(label);
@@ -188,42 +189,97 @@ abstract final class HtmlQuoteText {
     return (date ? 1 : 0) + (to ? 1 : 0) + (subject ? 1 : 0) >= 2;
   }
 
-  /// The value of a `Subject:` header line (in the languages of
-  /// [isHeaderBlock]), or null when [line] is not one. Internal to the
-  /// package.
+  /// Whether [line] has the form of a message header line: a short label
+  /// and a colon. Internal to the package.
   @internal
-  static String? subjectOf(String line) {
-    final label = _labelOf(line);
-    if (label == null || !_subjectLabels.contains(label)) return null;
-    final text = _trim(line);
-    var colon = text.indexOf(':');
-    final wide = text.indexOf('：');
-    if (colon < 0 || (wide >= 0 && wide < colon)) colon = wide;
-    var value = _trim(text.substring(colon + 1));
-    if (value.startsWith('*')) value = _trim(value.substring(1));
-    return value;
+  static bool isHeaderLine(String line) => _labelOf(line) != null;
+
+  /// What the subject of a message says about the message quoted in its
+  /// body: true for a forward (`FW:`, `Fwd:`, `WG:`, `TR:`, `RV:`, `ENC:`,
+  /// `I:`, `PD:`, `Doorst:`, `İLT:`, `Пересл:`, `Переслано:`, `転送:`,
+  /// `转发:`…), false for a reply (`Re:`, `AW:`, `RES:`, `SV:`, `Odp:`,
+  /// `Ynt:`, `Отв:`, `返信:`, `回复:`…), null for neither.
+  ///
+  /// Only the first prefix counts, in any case, with an optional counter
+  /// (`Re[2]:`); tags in square brackets before it (`[EXTERNAL]`, a mailing
+  /// list's name) are skipped. Internal to the package.
+  @internal
+  static bool? isForwardedBySubject(String? subject) {
+    if (subject == null) return null;
+    var text = _trim(
+      subject.length > maxLineLength
+          ? subject.substring(0, maxLineLength)
+          : subject,
+    );
+    while (text.startsWith('[')) {
+      final close = text.indexOf(']');
+      // Old Thunderbird brackets the whole subject: `[Fwd: Plans]`.
+      final tag = text.substring(1, close < 0 ? text.length : close);
+      if (_isForwardedByPrefix(tag) case final forwarded?) return forwarded;
+      if (close < 0) return null;
+      text = _trim(text.substring(close + 1));
+    }
+    return _isForwardedByPrefix(text);
   }
 
-  /// Whether a subject [value] marks a forwarded message: it starts with
-  /// `FW:`, `Fwd:`, `WG:`, `TR:`, `RV:`, `I:`, `VS:` or `Doorst:` (any
-  /// case). Internal to the package.
+  static bool? _isForwardedByPrefix(String text) {
+    var prefix = _labelOf(text);
+    if (prefix == null) return null;
+    final counter = _prefixCounter.firstMatch(prefix);
+    if (counter != null) prefix = prefix.substring(0, counter.start);
+    if (_forwardPrefixes.contains(prefix)) return true;
+    return _replyPrefixes.contains(prefix) ? false : null;
+  }
+
+  /// The counter some clients add to a reply prefix: `re[2]`, `re(2)`,
+  /// `re^2`.
+  static final RegExp _prefixCounter = RegExp(
+    r' ?(?:\[\d{1,4}\]|\(\d{1,4}\)|\^\d{1,4})$',
+  );
+
+  /// The longest note, in characters, that can point at the message below
+  /// it (see [isCoveringNote]). Internal to the package.
   @internal
-  static bool isForwardSubject(String value) {
-    final text = _trim(value).toLowerCase();
-    for (final prefix in const [
-      'fw:',
-      'fwd:',
-      'wg:',
-      'tr:',
-      'rv:',
-      'i:',
-      'vs:',
-      'doorst:',
-    ]) {
-      if (text.startsWith(prefix)) return true;
+  static const int maxCoveringNoteLength = 100;
+
+  /// Whether [note], the text a sender wrote above another message, says
+  /// nothing of its own: it has fewer than five letters and digits (`FYI`,
+  /// `Ok`, nothing at all), or it is at most [maxCoveringNoteLength]
+  /// characters long and points at the message below it (`Please see
+  /// below`, `Forwarding this to you`, `Zur Info`, `См. ниже`). Internal to
+  /// the package.
+  @internal
+  static bool isCoveringNote(String note) {
+    final text = _trim(note);
+    var letters = 0;
+    for (final _ in _letterOrDigit.allMatches(text)) {
+      if (++letters >= 5) break;
+    }
+    if (letters < 5) return true;
+    if (text.length > maxCoveringNoteLength) return false;
+    final lower = _lower(text);
+    for (final phrase in _coveringPhrases) {
+      if (_startsWordOf(lower, phrase)) return true;
     }
     return false;
   }
+
+  /// Whether a word of [text] starts with [phrase]: `fyi` is not in
+  /// `clarifying`. Chinese and Japanese have no spaces between words, so
+  /// their phrases count anywhere.
+  static bool _startsWordOf(String text, String phrase) {
+    final spaced = phrase.codeUnitAt(0) < 0x2e80;
+    var at = text.indexOf(phrase);
+    while (at >= 0) {
+      if (!spaced || at == 0 || !_letterOrDigit.hasMatch(text[at - 1])) {
+        return true;
+      }
+      at = text.indexOf(phrase, at + phrase.length);
+    }
+    return false;
+  }
+
+  static final RegExp _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
   /// Whether [line] is a rule of at least ten underscores, the separator
   /// Outlook puts above a quoted message header. Internal to the package.
@@ -256,6 +312,16 @@ abstract final class HtmlQuoteText {
     return start == 0 && end == line.length ? line : line.substring(start, end);
   }
 
+  /// [text] in lower case, a Turkish `İ` as a plain `i`.
+  static String _lower(String text) =>
+      text.toLowerCase().replaceAll('\u0307', '');
+
+  /// [text] without a colon at its end and the space before it.
+  static String _withoutColon(String text) =>
+      text.endsWith(':') || text.endsWith('：')
+      ? _trim(text.substring(0, text.length - 1))
+      : text;
+
   /// Whether [text] (ending in a colon) ends with [word] and that colon,
   /// with optional space before the colon.
   static bool _endsWithWord(String text, String word) {
@@ -267,15 +333,19 @@ abstract final class HtmlQuoteText {
     return text.startsWith(word, end - word.length);
   }
 
+  /// Whether [c] is an ASCII dash or, as in Proton's older separators, a
+  /// typographic one (U+2010 to U+2015).
+  static bool _isDash(int c) => c == 0x2d || (c >= 0x2010 && c <= 0x2015);
+
   /// The text between at least two leading and two trailing dashes, trimmed;
   /// null when [text] is not framed like that.
   static String? _betweenDashes(String text) {
     var start = 0;
-    while (start < text.length && text.codeUnitAt(start) == 0x2d) {
+    while (start < text.length && _isDash(text.codeUnitAt(start))) {
       start++;
     }
     var end = text.length;
-    while (end > start && text.codeUnitAt(end - 1) == 0x2d) {
+    while (end > start && _isDash(text.codeUnitAt(end - 1))) {
       end--;
     }
     if (start < 2 || text.length - end < 2) return null;
@@ -283,20 +353,40 @@ abstract final class HtmlQuoteText {
     return phrase.isEmpty ? null : phrase;
   }
 
-  static const List<String> _forwardIntroductions = [
+  static const Set<String> _forwardIntroductions = {
     'begin forwarded message',
     'anfang der weitergeleiteten nachricht',
+    'anfang der weitergeleiteten e-mail',
     'début du message réexpédié',
+    'début du message transféré',
     'inicio del mensaje reenviado',
     'inizio messaggio inoltrato',
+    'inizio del messaggio inoltrato',
     'início da mensagem reencaminhada',
+    'início da mensagem encaminhada',
     'begin doorgestuurd bericht',
-  ];
+    'początek przekazywanej wiadomości',
+    'początek przekazanej wiadomości',
+    'начало переадресованного сообщения',
+    'начало пересылаемого сообщения',
+    'початок переадресованого повідомлення',
+    'початок листа, що пересилається',
+    'iletilen ileti başlangıcı',
+    'iletilen mesaj başlangıcı',
+    'ileti başlangıcı',
+    '転送されたメッセージ',
+    '下面是被转发的邮件',
+    '以下是转发的邮件',
+    '开始转发的邮件',
+    '以下是被轉寄的郵件',
+    '開始轉寄郵件',
+  };
 
   static const List<String> _forwardWords = [
     'forwarded',
     'weitergeleitete',
     'transféré',
+    'transmis',
     'reenviado',
     'inoltrato',
     'encaminhada',
@@ -305,11 +395,137 @@ abstract final class HtmlQuoteText {
     'videresendt',
     'vidarebefordrat',
     'przekazana',
+    'przekazanej',
+    'przekazywana',
     'пересылаемое',
     'пересланное',
+    'перенаправленное',
+    'переадресованное',
+    'переслане',
+    'перенаправлене',
+    'переадресоване',
+    'iletilen',
+    'iletilmiş',
     '転送',
     '转发',
     '轉寄',
+    '轉發',
+  ];
+
+  /// The subject prefixes of forwards. `VS:` is a forward in Danish and
+  /// Norwegian and a reply in Finnish: a reply taken for a forward only
+  /// stays unfolded.
+  static const Set<String> _forwardPrefixes = {
+    'fw',
+    'fwd',
+    'wg',
+    'tr',
+    'rv',
+    'enc',
+    'i',
+    'pd',
+    'vs',
+    'vb',
+    'vl',
+    'doorst',
+    'ilt',
+    'пересл',
+    'пересл.',
+    'переслано',
+    'пересылка',
+    'переслане',
+    'пересилання',
+    '転送',
+    '转发',
+    '轉寄',
+    '轉發',
+    '전달',
+  };
+
+  /// The subject prefixes of replies.
+  static const Set<String> _replyPrefixes = {
+    're',
+    'aw',
+    'antw',
+    'sv',
+    'r',
+    'rif',
+    'res',
+    'odp',
+    'ynt',
+    'отв',
+    'ответ',
+    'відп',
+    'відповідь',
+    '返信',
+    '回复',
+    '答复',
+    '回覆',
+    '答覆',
+    '회신',
+  };
+
+  /// What a note says when it only points at the message below it.
+  static const List<String> _coveringPhrases = [
+    'fyi',
+    'for your info',
+    'for info',
+    'below',
+    'forwarding',
+    'forwarded',
+    'siehe unten',
+    'zur info',
+    'zur kenntnis',
+    'z.k.',
+    'weiterleit',
+    'weitergeleitet',
+    'ci-dessous',
+    'pour info',
+    'pour votre info',
+    'je vous transfère',
+    'je te transfère',
+    'más abajo',
+    'para tu info',
+    'para su info',
+    'reenvío',
+    'qui sotto',
+    'vedi sotto',
+    'per conoscenza',
+    'inoltro',
+    'abaixo',
+    'para sua info',
+    'para conhecimento',
+    'encaminho',
+    'poniżej',
+    'do wiadomości',
+    'przesyłam dalej',
+    'przekazuję',
+    'hieronder',
+    'ter info',
+    'ter kennisgeving',
+    'aşağıda',
+    'bilginize',
+    'iletiyorum',
+    'ниже',
+    'к сведению',
+    'для информации',
+    'пересылаю',
+    'нижче',
+    'до відома',
+    'для інформації',
+    'пересилаю',
+    '以下',
+    '下記',
+    'ご参考',
+    '転送',
+    '如下',
+    '见下',
+    '見下',
+    '供参考',
+    '供參考',
+    '转发',
+    '轉寄',
+    '轉發',
   ];
 
   static const Set<String> _originalMessagePhrases = {
@@ -327,6 +543,10 @@ abstract final class HtmlQuoteText {
     'wiadomość oryginalna',
     'původní zpráva',
     'исходное сообщение',
+    'вихідне повідомлення',
+    'оригінальне повідомлення',
+    'özgün ileti',
+    'orijinal ileti',
     '原始邮件',
     '原始郵件',
     '元のメッセージ',
@@ -343,8 +563,12 @@ abstract final class HtmlQuoteText {
     'från',
     'fra',
     'lähettäjä',
+    'від',
+    'kimden',
+    'gönderen',
     '发件人',
     '寄件者',
+    '寄件人',
     '差出人',
     '보낸 사람',
   };
@@ -368,6 +592,9 @@ abstract final class HtmlQuoteText {
     'odesláno',
     'отправлено',
     'дата',
+    'надіслано',
+    'gönderildi',
+    'tarih',
     '发送时间',
     '日期',
     '寄件日期',
@@ -389,7 +616,9 @@ abstract final class HtmlQuoteText {
     'do',
     'komu',
     'кому',
+    'kime',
     '收件人',
+    '收件者',
     '宛先',
     '받는 사람',
   };
@@ -408,7 +637,9 @@ abstract final class HtmlQuoteText {
     'temat',
     'předmět',
     'тема',
+    'konu',
     '主题',
+    '主題',
     '主旨',
     '件名',
     '제목',
@@ -433,7 +664,7 @@ abstract final class HtmlQuoteText {
     if (colon <= 0) return null;
     var label = _trim(text.substring(0, colon));
     if (label.endsWith('*')) label = label.substring(0, label.length - 1);
-    return label.isEmpty ? null : label.toLowerCase();
+    return label.isEmpty ? null : _lower(label);
   }
 
   static bool _isLocalPart(int c) =>

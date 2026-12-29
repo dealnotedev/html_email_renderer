@@ -9,32 +9,12 @@ import '../../css/css_values.dart';
 import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import '../html_render_context.dart';
+import '../layout/css_grid_box.dart';
 import '../layout/float_flow.dart';
 import '../layout/layout_nesting.dart';
 import 'build_session.dart';
 import 'margin_collapse.dart';
 import 'predicates.dart';
-
-/// One column track of a grid: a fixed size, a share of the container's
-/// width, a flexible `fr` share of the space left, or sized to its content.
-@immutable
-class _Track {
-  const _Track.fixed(double this.px) : percent = null, fr = null;
-  const _Track.percent(double this.percent) : px = null, fr = null;
-  const _Track.flex(double this.fr) : px = null, percent = null;
-  const _Track.auto() : px = null, percent = null, fr = null;
-
-  final double? px;
-  final double? percent;
-  final double? fr;
-
-  TableColumnWidth get width {
-    if (px case final px?) return FixedColumnWidth(px);
-    if (percent case final percent?) return FractionColumnWidth(percent / 100);
-    if (fr case final fr?) return FlexColumnWidth(fr);
-    return const IntrinsicColumnWidth();
-  }
-}
 
 /// `display:grid` containers with an explicit list of column tracks
 /// (`grid-template-columns: 1fr 1fr`, `200px auto`, `repeat(3, 1fr)`): the
@@ -112,6 +92,9 @@ class GridLayout {
     ];
   }
 
+  /// The longest track list laid out as a grid.
+  static const _maxTracks = 100;
+
   static const _placement = [
     'grid-column',
     'grid-column-start',
@@ -131,20 +114,21 @@ class GridLayout {
 
   /// The column tracks of [value], or null for a list this layout does not
   /// model.
-  List<_Track>? _tracks(String value, HtmlStyle style) {
-    final tracks = <_Track>[];
+  List<CssGridTrack>? _tracks(String value, HtmlStyle style) {
+    final tracks = <CssGridTrack>[];
+    var repeating = false;
     bool add(CssComponentValue component) {
       if (component is CssSimpleBlock) return true; // [line names]
       if (component is CssDimensionToken &&
           cssEqualsIgnoreCase(component.unit, 'fr')) {
         if (!component.value.isFinite || component.value < 0) return false;
-        tracks.add(_Track.flex(component.value));
+        tracks.add(CssGridTrack.flex(component.value));
         return true;
       }
       if (component is CssIdentToken) {
         switch (CssValues.ident(component)) {
           case 'auto' || 'min-content' || 'max-content':
-            tracks.add(const _Track.auto());
+            tracks.add(const CssGridTrack.auto());
             return true;
         }
         return false;
@@ -153,16 +137,21 @@ class GridLayout {
         final name = cssAsciiLowerCase(component.name);
         final arguments = CssValues.splitCommas(component.arguments);
         switch (name) {
-          case 'repeat' when arguments.length == 2:
+          // A repeat() inside another, or one without a track, is invalid.
+          case 'repeat' when arguments.length == 2 && !repeating:
             final count = arguments.first.length == 1
                 ? CssValues.number(arguments.first.single)
                 : null;
             if (count == null || count < 1 || count > 100) return false;
+            final before = tracks.length;
+            repeating = true;
             for (var i = 0; i < count.floor(); i++) {
               for (final repeated in arguments.last) {
-                if (!add(repeated)) return false;
+                if (!add(repeated) || tracks.length > _maxTracks) return false;
               }
+              if (tracks.length == before) return false;
             }
+            repeating = false;
             return true;
           case 'minmax' when arguments.length == 2:
             final max = arguments.last;
@@ -172,25 +161,23 @@ class GridLayout {
             // `minmax(0, 1fr)`, `minmax(200px, 1fr)`: the max decides,
             // except that an auto or content max is the min's size.
             if (tracks.length == before + 1 &&
-                tracks.last.px == null &&
-                tracks.last.percent == null &&
-                tracks.last.fr == null &&
+                tracks.last.isAuto &&
                 arguments.first.length == 1) {
               tracks.removeLast();
               if (!add(arguments.first.single)) {
-                tracks.add(const _Track.auto());
+                tracks.add(const CssGridTrack.auto());
               }
             }
             return true;
           case 'fit-content':
-            tracks.add(const _Track.auto());
+            tracks.add(const CssGridTrack.auto());
             return true;
         }
       }
       final length = CssValues.length(component, negative: false);
       if (length == null || length.isAuto) return false;
       if (length.unit == CssLengthUnit.percent) {
-        tracks.add(_Track.percent(length.value));
+        tracks.add(CssGridTrack.percent(length.value));
         return true;
       }
       if (length.hasPercentage) return false;
@@ -199,13 +186,13 @@ class GridLayout {
         rootFontSize: session.rootStyle.resolvedFontSize,
       );
       if (px == null || !px.isFinite) return false;
-      tracks.add(_Track.fixed(math.max(0, px)));
+      tracks.add(CssGridTrack.fixed(math.max(0, px)));
       return true;
     }
 
     for (final component in CssValues.words(value)) {
       if (!add(component)) return null;
-      if (tracks.length > 100) return null;
+      if (tracks.length > _maxTracks) return null;
     }
     return tracks;
   }
@@ -225,7 +212,7 @@ class GridLayout {
     dom.Element element,
     HtmlRenderContext ctx,
     List<dom.Node> nodes,
-    List<_Track> tracks,
+    List<CssGridTrack> tracks,
     Map<String, String> declarations,
   ) {
     final cells = <Widget>[];
@@ -242,6 +229,11 @@ class GridLayout {
                 style.display == CssDisplay.inlineBlock)) {
           style = style.merge(const HtmlStyle(display: CssDisplay.block));
         }
+        // An item sits at the start of its area, whatever the container's
+        // legacy alignment.
+        if (style.blockAlign != null) {
+          style = style.merge(const HtmlStyle(blockAlign: TextAlign.start));
+        }
         final results = session.walk.buildNode(
           node,
           ctx.childInherited,
@@ -249,55 +241,36 @@ class GridLayout {
           formattingRoot: true,
         );
         if (results.isEmpty) continue;
-        cells.add(session.blocks.flow(results, style));
-      }
-    });
-    final columnGap = _gap(declarations['column-gap'], ctx.style);
-    final rowGap = _gap(declarations['row-gap'], ctx.style);
-    final columns = tracks.length;
-    final widths = <int, TableColumnWidth>{};
-    for (var i = 0; i < columns; i++) {
-      final index = columnGap > 0 ? i * 2 : i;
-      widths[index] = tracks[i].width;
-      if (columnGap > 0 && i < columns - 1) {
-        widths[index + 1] = FixedColumnWidth(columnGap);
-      }
-    }
-    final rows = <TableRow>[];
-    for (var start = 0; start < cells.length; start += columns) {
-      if (rows.isNotEmpty && rowGap > 0) {
-        rows.add(
-          TableRow(
-            children: [
-              for (var i = 0; i < widths.length; i++) SizedBox(height: rowGap),
-            ],
-          ),
+        final cell = session.blocks.flow(results, style);
+        final facts = node is dom.Element
+            ? session.facts.of(node, style)
+            : null;
+        cells.add(
+          // Read item by item, not line by line across the columns, like
+          // the cells of a layout table.
+          facts != null &&
+                  (facts.hasVisibleText ||
+                      facts.hasImage ||
+                      facts.hasLink ||
+                      facts.hasFormControl)
+              ? Semantics(
+                  container: true,
+                  explicitChildNodes: true,
+                  child: cell,
+                )
+              : cell,
         );
       }
-      rows.add(
-        TableRow(
-          children: [
-            for (var i = 0; i < columns; i++) ...[
-              if (start + i < cells.length)
-                cells[start + i]
-              else
-                const SizedBox.shrink(),
-              if (columnGap > 0 && i < columns - 1) const SizedBox.shrink(),
-            ],
-          ],
-        ),
-      );
-    }
-    Widget grid = rows.isEmpty
+    });
+    final Widget grid = cells.isEmpty
         ? const SizedBox.shrink()
-        : Table(
-            columnWidths: widths,
+        : CssGridBox(
+            tracks: tracks,
+            columnGap: _gap(declarations['column-gap'], ctx.style),
+            rowGap: _gap(declarations['row-gap'], ctx.style),
             textDirection: ctx.style.textDirection ?? TextDirection.ltr,
-            defaultVerticalAlignment:
-                TableCellVerticalAlignment.intrinsicHeight,
-            children: rows,
+            children: cells,
           );
-    grid = session.boxes.decorate(grid, ctx.style, verticalMargins: false);
-    return grid;
+    return session.boxes.decorate(grid, ctx.style, verticalMargins: false);
   }
 }

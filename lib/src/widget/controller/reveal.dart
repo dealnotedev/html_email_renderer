@@ -21,8 +21,8 @@ enum HtmlRevealMode {
 
 /// The scrollables a view's reveals may move: the ones inside the message
 /// (the horizontal scroller of `HtmlOverflowStrategy.horizontalScroll` and
-/// the block scrollers of `scrollableBlocks`), which report themselves
-/// through scroll notifications, and the host's around the view.
+/// the block scrollers of `adaptive` and `scrollableBlocks`), which report
+/// themselves through scroll notifications, and the host's around the view.
 class HtmlRevealScrollables {
   final _inner = <ScrollableState>{};
 

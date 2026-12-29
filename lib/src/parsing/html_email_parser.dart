@@ -8,6 +8,7 @@ import 'html_content_limit.dart';
 import 'html_document_facts.dart';
 import 'html_nesting_limiter.dart';
 import 'html_sanitizer.dart';
+import 'noscript_content.dart';
 import 'utf16.dart';
 
 export 'html_content_limit.dart';
@@ -300,14 +301,12 @@ class HtmlEmailParser {
   int _expandNoscript(dom.Document document) {
     var flattened = 0;
     List<dom.Node> parse(dom.Element noscript) {
-      final source = noscript.nodes.whereType<dom.Text>().map((t) => t.text);
-      final scan = limitHtmlNesting(source.join(), maxDepth: maxDomDepth - 1);
-      flattened += scan.flattenedTags;
-      noscript.nodes.clear();
-      return html_parser
-          .parseFragment(scan.html, container: 'div')
-          .nodes
-          .toList();
+      final content = HtmlNoscriptContent.parse(
+        noscript,
+        maxDepth: maxDomDepth - 1,
+      );
+      flattened += content.flattenedTags;
+      return content.nodes;
     }
 
     final body = document.body;
@@ -327,29 +326,10 @@ class HtmlEmailParser {
         noscript.nodes.addAll(nodes.take(keep));
         breakout.addAll(nodes.skip(keep));
       }
-      for (final node in breakout.reversed) {
-        body.nodes.insert(0, node);
-      }
+      body.nodes.insertAll(0, breakout);
     }
-    final pending = <(dom.Node, int)>[(body, 0)];
-    while (pending.isNotEmpty) {
-      final (node, level) = pending.removeLast();
-      if (node is dom.Element && node.localName == 'noscript') {
-        if (level >= htmlNoscriptLevels) {
-          node.remove();
-          continue;
-        }
-        node.nodes.addAll(parse(node));
-        for (final child in node.nodes) {
-          pending.add((child, level + 1));
-        }
-        continue;
-      }
-      for (final child in node.nodes) {
-        pending.add((child, level));
-      }
-    }
-    return flattened;
+    return flattened +
+        HtmlNoscriptContent.expand(body, maxDepth: maxDomDepth - 1);
   }
 
   static bool _staysInHead(dom.Node node) => switch (node) {
@@ -371,25 +351,18 @@ class HtmlEmailParser {
     if (parent == null) return (nodes: 0, elements: 0);
     final flat = <dom.Node>[];
     final stack = <dom.Node>[...node.nodes.reversed];
-    for (final child in node.nodes.toList()) {
-      child.remove();
-    }
+    node.nodes.clear();
     var elements = 0;
     while (stack.isNotEmpty) {
       final current = stack.removeLast();
       final children = current.nodes.toList();
-      for (final child in children) {
-        child.remove();
-      }
+      current.nodes.clear();
       if (current is dom.Element) elements++;
       visit?.call(current);
       flat.add(current);
       stack.addAll(children.reversed);
     }
-    var index = parent.nodes.indexOf(node);
-    for (final moved in flat) {
-      parent.nodes.insert(++index, moved);
-    }
+    parent.nodes.insertAll(parent.nodes.indexOf(node) + 1, flat);
     return (nodes: flat.length, elements: elements);
   }
 

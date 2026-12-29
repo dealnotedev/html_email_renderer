@@ -37,11 +37,11 @@ import 'positioned_box.dart';
 /// moves the next block up.
 ///
 /// The flow is a formatting root unless the flow around it lays it out as a
-/// participant: then the blocks after it start below its last block
-/// ([CssFloatParticipant.floatOverhang]) while the floats that reach lower stay
-/// beside them, as the floats of a box without its own formatting context
-/// overhang it. Its box still reaches down to its floats, so they are drawn
-/// and hit inside it.
+/// participant: then its box ends at its last block, and the floats that
+/// reach lower overhang it and stay beside the blocks after it, as the
+/// floats of a box without its own formatting context do. The flow around
+/// it paints and hits them ([CssFloatParticipant.painter]): the backgrounds
+/// of the blocks after its own do not cover them.
 ///
 /// The default constructor treats the first child as a float as well
 /// ([right], [floatWidth]); [FloatFlow.column] does not.
@@ -321,8 +321,7 @@ class CssFloatArea {
 
 /// A float a [CssFloatParticipant] placed and passes on to the flow around
 /// it: its [area], and the render [box] drawn at [boxOffset] (both in the
-/// participant's coordinates), so that the outer flow can hit-test the
-/// part of it that overhangs the participant.
+/// participant's coordinates).
 @immutable
 class CssCarriedFloat {
   /// Creates the record.
@@ -337,6 +336,10 @@ class CssCarriedFloat {
   /// Where [box] is drawn.
   final Offset boxOffset;
 
+  /// Whether [position] is in the float's margin box or its render box.
+  bool contains(Offset position) =>
+      area.rect.contains(position) || (boxOffset & box.size).contains(position);
+
   /// This record moved by [offset].
   CssCarriedFloat shift(Offset offset) =>
       CssCarriedFloat(area.shift(offset), box, boxOffset + offset);
@@ -345,26 +348,62 @@ class CssCarriedFloat {
 /// A render box whose content flows around floats placed outside it, in
 /// the block formatting context of an enclosing [FloatFlow].
 ///
-/// The enclosing flow sets [floatExclusions] before each layout: the floats
-/// of the context in this box's coordinates. While they are set the box is
-/// not a formatting root: it shortens its lines next to them and, after
-/// layout, reports in [carriedFloats] the floats placed inside it, which the
-/// enclosing flow places the content after it around. The content after it
-/// starts [floatOverhang] above its bottom.
+/// The enclosing flow sets [floatExclusions] before each layout
+/// ([joinFlow]): the floats of the context in this box's coordinates. While
+/// they are set the box is not a formatting root: it shortens its lines next
+/// to them and, after layout, reports in [carriedFloats] the floats placed
+/// inside it, which the enclosing flow places the content after it around.
+///
+/// CSS 2.1 Appendix E paints the blocks of a whole formatting context first,
+/// then its floats, then its positioned boxes. A box with a [painter] paints
+/// only its blocks; the painter has it paint the rest once every block is
+/// painted ([paintFloats], [paintPositioned]) and tests hits in the reverse
+/// order.
 mixin CssFloatParticipant on RenderBox {
   List<CssFloatArea>? _floatExclusions;
 
   /// The floats this box's content flows around, in its coordinates; null
   /// when no enclosing flow lays it out (it is then a formatting root).
   List<CssFloatArea>? get floatExclusions => _floatExclusions;
-  set floatExclusions(List<CssFloatArea>? value) {
-    if (identical(value, _floatExclusions)) return;
-    if (value != null &&
-        _floatExclusions != null &&
-        listEquals(value, _floatExclusions)) {
+
+  CssFloatParticipant? _painter;
+
+  /// The box around this one that paints and hits its floats and positioned
+  /// boxes; null when it does so itself: a formatting root, or a box inside
+  /// a paint layer of its own ([CssFloatScope]).
+  CssFloatParticipant? get painter => _painter;
+
+  bool _holdsFloats = false;
+
+  /// Whether this box reaches down to its floats although it takes part in
+  /// the flow around it ([CssFloatScope.clipped]): the content after it then
+  /// starts [floatOverhang] above its bottom.
+  bool get holdsFloats => _holdsFloats;
+
+  /// Takes part in the flow around this box, beside [floats].
+  void joinFlow(
+    List<CssFloatArea> floats, {
+    CssFloatParticipant? painter,
+    bool holdsFloats = false,
+  }) => _join(floats, painter, holdsFloats);
+
+  /// Leaves the flow this box took part in: it is a formatting root again.
+  void leaveFlow() => _join(null, null, false);
+
+  void _join(
+    List<CssFloatArea>? floats,
+    CssFloatParticipant? painter,
+    bool holdsFloats,
+  ) {
+    if (!identical(painter, _painter)) {
+      _painter = painter;
+      markNeedsPaint();
+    }
+    if (holdsFloats == _holdsFloats && listEquals(floats, _floatExclusions)) {
       return;
     }
-    _floatExclusions = value;
+    _holdsFloats = holdsFloats;
+    _floatExclusions = floats;
     markNeedsLayout();
   }
 
@@ -372,10 +411,31 @@ mixin CssFloatParticipant on RenderBox {
   /// coordinates, that the enclosing flow carries on.
   List<CssCarriedFloat> get carriedFloats => const [];
 
-  /// How far this box reached below the end of its flow at its last layout:
-  /// the floats that overhang its last block. The content after it starts
-  /// that much above its bottom.
+  /// How far a box that [holdsFloats] reached below the end of its flow at
+  /// its last layout, down to its floats.
   double get floatOverhang => 0;
+
+  /// Whether [paintPositioned] paints anything.
+  bool get holdsPositioned => false;
+
+  /// Tells the [painter] that the positioned boxes in this box may have
+  /// changed (this box was laid out).
+  void positionedChanged() => _painter?.positionedChanged();
+
+  /// Paints the floats of this box, drawn at [offset], for its [painter].
+  void paintFloats(PaintingContext context, Offset offset) {}
+
+  /// Paints the positioned boxes of this box, drawn at [offset], for its
+  /// [painter].
+  void paintPositioned(PaintingContext context, Offset offset) {}
+
+  /// Hits what [paintFloats] paints.
+  bool hitTestFloats(BoxHitTestResult result, {required Offset position}) =>
+      false;
+
+  /// Hits what [paintPositioned] paints.
+  bool hitTestPositioned(BoxHitTestResult result, {required Offset position}) =>
+      false;
 
   /// Where the first line box of this box's content starts at its last
   /// layout, from its left edge: further in when a float beside it
@@ -464,6 +524,13 @@ class FloatFlowParentData extends ContainerBoxParentData<RenderBox> {
   /// Whether the float is anchored in the paragraph before it
   /// ([FloatFlowItem.anchored]).
   bool anchored = false;
+
+  /// The part of the block that takes part in the flow, as last laid out.
+  CssFloatParticipant? participant;
+
+  /// The order of the paint layer the child is in, or null for a child
+  /// painted with the blocks or the floats.
+  int? layer;
 }
 
 const _epsilon = 1e-6;
@@ -480,23 +547,44 @@ RenderFloatAvoider? _avoiderOf(RenderBox child) {
   return null;
 }
 
-/// The [CssFloatParticipant] that [child] is, or holds through proxy and
-/// padding boxes, with its offset in [child] (known before layout); null
-/// when the chain ends in anything else or in a [FloatAvoider].
-(CssFloatParticipant, Offset)? cssFloatParticipantIn(RenderBox child) =>
-    _participantIn(child);
+/// Who paints the floats of a [CssFloatParticipant], from the boxes between
+/// it and the flow around it.
+enum CssFloatScope {
+  /// The flow around it: the boxes between them only add their own
+  /// decoration.
+  flow,
 
-(CssFloatParticipant, Offset)? _participantIn(RenderBox child) {
+  /// The participant itself, over its own blocks: a box between them is
+  /// painted in a layer of its own (`position:relative`, `opacity`), its
+  /// floats with it. They overhang it all the same.
+  layer,
+
+  /// The participant itself, and its box reaches down to its floats: a box
+  /// between them would cut them off (a clip) or is not the flow's to paint
+  /// past (a repaint boundary, an effect of a host widget).
+  clipped,
+}
+
+/// The [CssFloatParticipant] that [child] is, or holds through proxy and
+/// padding boxes, with its offset in [child] (known before layout) and who
+/// paints its floats; null when the chain ends in anything else or in a
+/// [FloatAvoider].
+(CssFloatParticipant, Offset, CssFloatScope)? cssFloatParticipantIn(
+  RenderBox child,
+) {
   RenderObject? node = child;
   var offset = Offset.zero;
+  var scope = CssFloatScope.flow;
   for (var depth = 0; node != null && depth < 32; depth++) {
     if (node is RenderFloatAvoider) return null;
-    if (node is CssFloatParticipant) return (node, offset);
+    if (node is CssFloatParticipant) return (node, offset, scope);
     if (node is RenderPadding) {
       final padding = node.padding.resolve(node.textDirection);
       offset += Offset(padding.left, padding.top);
       node = node.child;
     } else if (node is RenderProxyBox) {
+      final own = RenderFloatFlow._scopeOf(node);
+      if (own.index > scope.index) scope = own;
       node = node.child;
     } else {
       return null;
@@ -505,8 +593,49 @@ RenderFloatAvoider? _avoiderOf(RenderBox child) {
   return null;
 }
 
+/// The bounds of [box] with the floats that overhang the part of it that
+/// takes part in a flow: what its semantics node covers, so the content of
+/// those floats lies inside it.
+Rect cssBoundsWithFloats(RenderBox box) {
+  var bounds = Offset.zero & box.size;
+  if (cssFloatParticipantIn(box) case (final participant, _, _)?) {
+    final carried = participant.carriedFloats;
+    if (carried.isEmpty) return bounds;
+    final at = _offsetIn(participant, box);
+    for (final float in carried) {
+      bounds = bounds.expandToInclude(float.area.rect.shift(at));
+    }
+  }
+  return bounds;
+}
+
+/// Adds the boxes from [node] up to [ancestor] (not itself) to [result],
+/// innermost first, as if the hit at [position] in [ancestor] had come
+/// through them: a link's listener among them reports it.
+void cssAddHitPath(
+  BoxHitTestResult result,
+  RenderBox node,
+  RenderBox ancestor,
+  Offset position,
+) {
+  RenderObject? current = node;
+  while (current != null && !identical(current, ancestor)) {
+    if (current case final RenderBox box) {
+      result.addWithPaintTransform(
+        transform: box.getTransformTo(ancestor),
+        position: position,
+        hitTest: (result, local) {
+          result.add(BoxHitTestEntry(box, local));
+          return true;
+        },
+      );
+    }
+    current = current.parent;
+  }
+}
+
 /// The padding of the [RenderPadding]s from [child] down to [target], its
-/// participant (see [_participantIn]), or null when [target] is not
+/// participant (see [cssFloatParticipantIn]), or null when [target] is not
 /// reached through padding and proxy boxes.
 EdgeInsets? _insetsOf(RenderBox child, RenderObject target) {
   RenderObject? node = child;
@@ -539,6 +668,14 @@ Offset _offsetIn(RenderObject node, RenderObject ancestor) {
     current = current.parent;
   }
   return offset;
+}
+
+bool _isInside(RenderObject node, RenderObject ancestor) {
+  RenderObject? current = node;
+  while (current != null && !identical(current, ancestor)) {
+    current = current.parent;
+  }
+  return current != null;
 }
 
 /// The character that marks where an anchored float
@@ -645,13 +782,32 @@ class RenderFloatFlow extends RenderBox
     markNeedsLayout();
   }
 
+  /// Who paints the floats inside [node], a box between a flow and a part
+  /// of it.
+  static CssFloatScope _scopeOf(RenderProxyBox node) => switch (node) {
+    RenderCssRelativePosition() ||
+    RenderCssOutlineLayer() ||
+    RenderOpacity() => CssFloatScope.layer,
+    RenderClipRect() ||
+    RenderClipRRect() ||
+    RenderClipOval() ||
+    RenderClipPath() ||
+    RenderPhysicalModel() ||
+    RenderPhysicalShape() ||
+    RenderTransform() ||
+    RenderFractionalTranslation() ||
+    RenderAnimatedOpacity() ||
+    RenderOffstage() ||
+    RenderIgnorePointer() ||
+    RenderAbsorbPointer() => CssFloatScope.clipped,
+    _ when node.isRepaintBoundary || node.alwaysNeedsCompositing =>
+      CssFloatScope.clipped,
+    _ => CssFloatScope.flow,
+  };
+
   // The floats of this flow and of the participants in it, as the flow
   // around this one sees them (when it lays this one out as a participant).
   List<CssCarriedFloat> _carried = const [];
-
-  // The blocks that carry floats placed inside them, with those floats'
-  // areas: a float is hit before the blocks after its own.
-  List<(RenderBox, List<Rect>)> _carriers = const [];
 
   double _floatOverhang = 0;
 
@@ -751,7 +907,6 @@ class RenderFloatFlow extends RenderBox
   }) {
     final layout = measure == _Measure.layout;
     final floats = <_Placed>[];
-    final carriers = <(RenderBox, List<Rect>)>[];
     final incoming =
         exclusions ?? (measure == _Measure.intrinsic ? null : floatExclusions);
     var floatTop = double.negativeInfinity;
@@ -764,7 +919,6 @@ class RenderFloatFlow extends RenderBox
     if (firstChild == null) {
       if (layout) {
         _carried = const [];
-        _carriers = const [];
         _floatOverhang = 0;
       }
       return 0;
@@ -817,10 +971,37 @@ class RenderFloatFlow extends RenderBox
     void setOffset(RenderBox child, Offset offset) =>
         (child.parentData! as FloatFlowParentData).offset = offset;
 
+    // Has [target], the part of [child] that takes part in this flow, or
+    // null, join it before [child] is laid out; the one before leaves it.
+    void join(
+      RenderBox child,
+      CssFloatParticipant? target, [
+      List<CssFloatArea> areas = const [],
+      CssFloatScope scope = CssFloatScope.flow,
+    ]) {
+      final data = child.parentData! as FloatFlowParentData;
+      final before = data.participant;
+      data.participant = target;
+      final leaves =
+          before != null &&
+          !identical(before, target) &&
+          _isInside(before, child);
+      if (target == null && !leaves) return;
+      invokeLayoutCallback<BoxConstraints>((_) {
+        if (leaves) before.leaveFlow();
+        target?.joinFlow(
+          areas,
+          painter: scope == CssFloatScope.flow ? this : null,
+          holdsFloats: scope == CssFloatScope.clipped,
+        );
+      });
+    }
+
     double heightFor(RenderBox child, double childWidth) {
       final constraints = BoxConstraints.tightFor(width: childWidth);
       switch (measure) {
         case _Measure.layout:
+          join(child, null);
           child.layout(constraints, parentUsesSize: true);
           return child.size.height;
         case _Measure.dry:
@@ -845,6 +1026,7 @@ class RenderFloatFlow extends RenderBox
       final Size size;
       switch (measure) {
         case _Measure.layout:
+          join(child, null);
           child.layout(constraints, parentUsesSize: true);
           size = child.size;
         case _Measure.dry:
@@ -870,8 +1052,10 @@ class RenderFloatFlow extends RenderBox
       // A float's top is not above an earlier float's, nor above the
       // content before it; it moves down until the line has room.
       var top = math.max(math.max(minTop, floatTop), clearance(data.clear));
-      if (anchor != null && anchor.top > top - _epsilon) {
-        top = anchor.top;
+      // The engine rounds a line's ascent: the anchor's line may start a
+      // fraction of a pixel above the content's top.
+      if (anchor != null && anchor.top > top - 1) {
+        top = math.max(top, anchor.top);
         final line = band(anchor.top, math.max(anchor.bottom, anchor.top + 1));
         if (anchor.before + areaWidth > line.right - line.left + 0.5) {
           top = anchor.bottom;
@@ -950,7 +1134,7 @@ class RenderFloatFlow extends RenderBox
       // Measured before it was ever laid out here (no floats set), or for
       // its intrinsic height, a participant is estimated as a block beside
       // the floats.
-      final participant = _participantIn(child);
+      final participant = cssFloatParticipantIn(child);
       // Its intrinsic height too, once a layout set its floats: the lines
       // beside them, not the whole block narrowed.
       final usesFloats =
@@ -983,7 +1167,7 @@ class RenderFloatFlow extends RenderBox
       if (usesFloats) {
         // A block of this formatting context: full width, its lines
         // wrap around the floats.
-        final (target, inset) = participant;
+        final (target, inset, scope) = participant;
         final constraints = BoxConstraints.tightFor(width: width);
         final box = child;
         double layoutTarget() {
@@ -999,9 +1183,7 @@ class RenderFloatFlow extends RenderBox
               if (float.rect.bottom > origin.dy + _epsilon)
                 CssFloatArea(float.rect, float.side).shift(-origin),
           ];
-          invokeLayoutCallback<BoxConstraints>(
-            (_) => target.floatExclusions = areas,
-          );
+          join(box, target, areas, scope);
           box.layout(constraints, parentUsesSize: true);
           setOffset(box, Offset(0, y));
           return box.size.height;
@@ -1032,19 +1214,13 @@ class RenderFloatFlow extends RenderBox
         if (layout) {
           firstLine ??= _offsetIn(target, box).dx + target.firstLineStart;
         }
-        // The box reaches down to its floats; the flow goes on below
-        // its last block.
+        // The flow goes on below its last block, also when the box reaches
+        // down to its floats.
         final height = outer - target.floatOverhang;
         // The floats placed inside it are floats of this flow.
         final carried = target.carriedFloats;
         if (carried.isNotEmpty) {
           final at = Offset(0, y) + _offsetIn(target, child);
-          if (layout) {
-            carriers.add((
-              child,
-              [for (final f in carried) f.area.rect.shift(at)],
-            ));
-          }
           for (final float in carried) {
             final moved = float.shift(at);
             floats.add(
@@ -1116,17 +1292,18 @@ class RenderFloatFlow extends RenderBox
       }
       y += height;
     }
-    // The box holds its floats; a participant's flow goes on below its
-    // last block.
-    var bottom = y;
-    for (final float in floats) {
-      if (!float.external) bottom = math.max(bottom, float.rect.bottom);
-    }
+    // A formatting root holds its floats; those of a participant overhang
+    // its last block.
     final root = incoming == null;
+    var bottom = y;
+    if (root || holdsFloats) {
+      for (final float in floats) {
+        if (!float.external) bottom = math.max(bottom, float.rect.bottom);
+      }
+    }
     if (layout) {
       _firstLineStart = firstLine ?? 0;
       _floatOverhang = root ? 0 : math.max(0.0, bottom - math.max(0.0, y));
-      _carriers = carriers.isEmpty ? const [] : carriers;
       _carried = root
           ? const []
           : [
@@ -1143,20 +1320,71 @@ class RenderFloatFlow extends RenderBox
         ? constraints.maxWidth
         : computeMaxIntrinsicWidth(double.infinity);
     size = constraints.constrain(Size(width, _run(width, _Measure.layout)));
-    _paintOrder = cssPaintOrder(
-      _children(),
-      (child) => _floatSide(child) != null,
-    );
+    positionedChanged();
   }
 
-  Iterable<RenderBox> _children() sync* {
+  // The children with a paint layer, in painting order: positioned boxes in
+  // z-index order, and the blocks that hold some for this flow to paint
+  // (also painted with the blocks). Null until painted or hit; whoever knows
+  // it knows it of the flows inside too, so it is forgotten upwards.
+  List<(int, RenderBox)>? _layers;
+
+  @override
+  void positionedChanged() {
+    if (_layers == null) return;
+    _layers = null;
+    super.positionedChanged();
+  }
+
+  List<(int, RenderBox)> get _layered => _layers ??= _findLayers();
+
+  List<(int, RenderBox)> _findLayers() {
+    List<(int, int, RenderBox)>? found;
+    var index = 0;
     for (var child = firstChild; child != null; child = childAfter(child)) {
-      yield child;
+      final data = child.parentData! as FloatFlowParentData;
+      final participant = data.participant;
+      int? layer;
+      if (participant != null && identical(participant.painter, this)) {
+        data.layer = null;
+        if (participant.holdsPositioned) layer = 0;
+      } else {
+        // A clip keeps the positioned boxes inside it within its box: the
+        // box is painted with the blocks, not over the floats beside it. A
+        // box in a layer of its own that its floats overhang (`opacity`) is
+        // painted after the blocks they reach over.
+        layer = data.layer =
+            cssPaintLayerOf(
+              child,
+              deep: participant == null || !participant.holdsFloats,
+            ) ??
+            (participant != null &&
+                    !participant.holdsFloats &&
+                    participant.carriedFloats.isNotEmpty
+                ? 0
+                : null);
+      }
+      if (layer != null) (found ??= []).add((layer, index, child));
+      index++;
     }
+    if (found == null) return const [];
+    found.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2 - b.$2);
+    return [for (final (layer, _, child) in found) (layer, child)];
   }
 
-  // The children in painting order when some are positioned, else null.
-  List<RenderBox>? _paintOrder;
+  @override
+  bool get holdsPositioned => _layered.any((entry) => entry.$1 >= 0);
+
+  /// The part of [child] whose floats and positioned boxes this flow
+  /// paints, with its offset in this box.
+  (CssFloatParticipant, Offset)? _paintedFor(RenderBox child) {
+    final data = child.parentData! as FloatFlowParentData;
+    final participant = data.participant;
+    if (participant == null || !identical(participant.painter, this)) {
+      return null;
+    }
+    return (participant, data.offset + _offsetIn(participant, child));
+  }
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
@@ -1251,23 +1479,47 @@ class RenderFloatFlow extends RenderBox
     return null;
   }
 
-  // Floats are drawn over the blocks of their flow (CSS 2.1 Appendix E:
-  // after the in-flow block backgrounds), in document order; positioned
-  // boxes in their z-index layers.
+  // The blocks of the formatting context, then its floats, then its
+  // positioned boxes in their z-index layers (CSS 2.1 Appendix E), those of
+  // the flows inside included; the [painter], if any, paints the last two.
   @override
   void paint(PaintingContext context, Offset offset) {
-    final ordered = _paintOrder;
-    if (ordered != null) {
-      for (final child in ordered) {
-        if (child.parent != this) continue;
-        final data = child.parentData! as FloatFlowParentData;
-        context.paintChild(child, data.offset + offset);
-      }
-      return;
+    void paintChild(RenderBox child) => context.paintChild(
+      child,
+      (child.parentData! as FloatFlowParentData).offset + offset,
+    );
+    for (final (layer, child) in _layered) {
+      if (layer < 0) paintChild(child);
     }
-    for (final floats in const [false, true]) {
-      for (var child = firstChild; child != null; child = childAfter(child)) {
-        if ((_floatSide(child) != null) != floats) continue;
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final data = child.parentData! as FloatFlowParentData;
+      if (data.layer == null && _floatSide(child) == null) paintChild(child);
+    }
+    if (painter != null) return;
+    paintFloats(context, offset);
+    paintPositioned(context, offset);
+  }
+
+  @override
+  void paintFloats(PaintingContext context, Offset offset) {
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final data = child.parentData! as FloatFlowParentData;
+      if (data.layer != null) continue;
+      if (_floatSide(child) != null) {
+        context.paintChild(child, data.offset + offset);
+      } else if (_paintedFor(child) case (final inner, final at)?) {
+        inner.paintFloats(context, at + offset);
+      }
+    }
+  }
+
+  @override
+  void paintPositioned(PaintingContext context, Offset offset) {
+    for (final (layer, child) in _layered) {
+      if (layer < 0) continue;
+      if (_paintedFor(child) case (final inner, final at)?) {
+        inner.paintPositioned(context, at + offset);
+      } else {
         final data = child.parentData! as FloatFlowParentData;
         context.paintChild(child, data.offset + offset);
       }
@@ -1284,41 +1536,128 @@ class RenderFloatFlow extends RenderBox
     return false;
   }
 
-  // The reverse of the paint order: floats first, then the blocks whose
-  // floats are where the pointer is (a float overhanging its block lies
-  // over the blocks after it).
+  // The reverse of the paint order: a float overhanging its block lies over
+  // the blocks after it.
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (hitTestPositioned(result, position: position) ||
+        hitTestFloats(result, position: position)) {
+      return true;
+    }
+    final layered = _layered;
     final scope = RenderHtmlInkOverflowScope.of(this);
-    bool hitChild(RenderBox box) => result.addWithPaintOffset(
-      offset: (box.parentData! as FloatFlowParentData).offset,
-      position: position,
-      hitTest: (result, transformed) =>
-          box.hitTest(result, position: transformed) ||
-          (scope?.hitTestBlockOverflow(box, result, transformed) ?? false),
-    );
-    final ordered = _paintOrder;
-    if (ordered != null) {
-      // Positioned boxes over the others first.
-      for (final child in ordered.reversed) {
-        if (child.parent != this) continue;
-        if (cssPaintLayerOf(child) == null) continue;
-        if ((cssPaintLayerOf(child) ?? 0) >= 0 && hitChild(child)) return true;
-      }
-    }
     for (var child = lastChild; child != null; child = childBefore(child)) {
-      if (_floatSide(child) != null && hitChild(child)) return true;
-    }
-    for (final (box, rects) in _carriers.reversed) {
-      if (box.parent != this) continue;
-      if (rects.any((rect) => rect.contains(position)) && hitChild(box)) {
+      final data = child.parentData! as FloatFlowParentData;
+      if (data.layer == null &&
+          _floatSide(child) == null &&
+          _hitChild(child, result, position, scope)) {
         return true;
       }
     }
-    for (var child = lastChild; child != null; child = childBefore(child)) {
-      if (_floatSide(child) == null && hitChild(child)) return true;
+    for (final (layer, child) in layered.reversed) {
+      if (layer < 0 && _hitLayer(child, result, position, scope)) return true;
     }
     return false;
+  }
+
+  @override
+  bool hitTestFloats(BoxHitTestResult result, {required Offset position}) {
+    final layered = _layered.isNotEmpty;
+    RenderHtmlInkOverflowScope? scope;
+    for (var child = lastChild; child != null; child = childBefore(child)) {
+      final data = child.parentData! as FloatFlowParentData;
+      if (layered && data.layer != null) continue;
+      if (_floatSide(child) != null) {
+        scope ??= RenderHtmlInkOverflowScope.of(this);
+        if (_hitChild(child, result, position, scope)) return true;
+      } else if (_hitInside(
+        child,
+        result,
+        position,
+        (inner, result, local) =>
+            inner.carriedFloats.any((float) => float.contains(local)) &&
+            inner.hitTestFloats(result, position: local),
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  bool hitTestPositioned(BoxHitTestResult result, {required Offset position}) {
+    RenderHtmlInkOverflowScope? scope;
+    for (final (layer, child) in _layered.reversed) {
+      if (layer < 0) break;
+      final data = child.parentData! as FloatFlowParentData;
+      if (data.layer == null) {
+        if (_hitInside(
+          child,
+          result,
+          position,
+          (inner, result, local) =>
+              inner.hitTestPositioned(result, position: local),
+        )) {
+          return true;
+        }
+      } else {
+        scope ??= RenderHtmlInkOverflowScope.of(this);
+        if (_hitLayer(child, result, position, scope)) return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hitChild(
+    RenderBox child,
+    BoxHitTestResult result,
+    Offset position,
+    RenderHtmlInkOverflowScope? scope,
+  ) => result.addWithPaintOffset(
+    offset: (child.parentData! as FloatFlowParentData).offset,
+    position: position,
+    hitTest: (result, transformed) =>
+        child.hitTest(result, position: transformed) ||
+        (scope?.hitTestBlockOverflow(child, result, transformed) ?? false),
+  );
+
+  /// Hits what this flow paints of the flow inside [child], by [hitTest].
+  bool _hitInside(
+    RenderBox child,
+    BoxHitTestResult result,
+    Offset position,
+    bool Function(CssFloatParticipant, BoxHitTestResult, Offset) hitTest,
+  ) {
+    if (_paintedFor(child) case (final inner, final at)?) {
+      final hit = result.addWithPaintOffset(
+        offset: at,
+        position: position,
+        hitTest: (result, local) => hitTest(inner, result, local),
+      );
+      if (hit) cssAddHitPath(result, inner, this, position);
+      return hit;
+    }
+    return false;
+  }
+
+  /// Hits [child], a box in a layer of its own, or the floats that overhang
+  /// it: they are drawn with it but lie outside it.
+  bool _hitLayer(
+    RenderBox child,
+    BoxHitTestResult result,
+    Offset position,
+    RenderHtmlInkOverflowScope? scope,
+  ) {
+    if (_hitChild(child, result, position, scope)) return true;
+    final inner = (child.parentData! as FloatFlowParentData).participant;
+    if (inner == null || inner.carriedFloats.isEmpty) return false;
+    final hit = result.addWithPaintTransform(
+      transform: inner.getTransformTo(this),
+      position: position,
+      hitTest: (result, local) => inner.hitTestFloats(result, position: local),
+    );
+    if (hit) cssAddHitPath(result, inner, this, position);
+    return hit;
   }
 
   @override

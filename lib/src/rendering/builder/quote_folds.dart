@@ -24,6 +24,7 @@ import '../../accessibility/document_order.dart';
 import '../../accessibility/link_focus.dart';
 import '../../config/html_email_localizations.dart';
 import '../../analysis/html_message_sections.dart';
+import '../../analysis/html_quote_text.dart';
 import '../../analysis/html_tracker_heuristics.dart';
 import '../../config/html_quoted_text_config.dart';
 import '../../css/css_length.dart';
@@ -118,7 +119,7 @@ class QuoteFolds {
 
   final _measuredFoldBottom = Map<dom.Node, HtmlCollapsedMargin>.identity();
 
-  // --- Plan (per document and detectors) ---
+  // --- Plan (per document, detectors and the subject's prefix) ---
 
   _DocumentPlan? _makePlan() {
     final config = this.config;
@@ -133,21 +134,43 @@ class QuoteFolds {
         !identical(document.root, root)) {
       return null;
     }
+    final isForwarded = HtmlQuoteText.isForwardedBySubject(
+      config.messageSubject,
+    );
+    List<HtmlDetectedSection> settle(
+      HtmlDomOrder order,
+      List<HtmlDetectedSection> sections,
+    ) => settleSectionKinds(
+      order,
+      sections,
+      messageSubject: config.messageSubject,
+      isHidden: (element) => _hidesContent(_styleOf(element)),
+      isTextHidden: (element) => _ContentScan._textHidden(_styleOf(element)),
+    );
     if (document is PlainTextParsedEmail) {
       return host.cached(
-        _PlanKey(root, null, null),
-        () => _DocumentPlan.of(root, (order) => document.sections),
+        _PlanKey(root, null, null, isForwarded),
+        () =>
+            _DocumentPlan.of(root, (order) => settle(order, document.sections)),
       );
     }
     return host.cached(
-      _PlanKey(root, config.quoteDetectors, config.signatureDetectors),
+      _PlanKey(
+        root,
+        config.quoteDetectors,
+        config.signatureDetectors,
+        isForwarded,
+      ),
       () => _DocumentPlan.of(
         root,
-        (order) => detectSectionsIn(
+        (order) => settle(
           order,
-          quoteDetectors: config.quoteDetectors,
-          signatureDetectors: config.signatureDetectors,
-          onDetectorError: (_, error, stack) => host.report(error, stack),
+          detectSectionsIn(
+            order,
+            quoteDetectors: config.quoteDetectors,
+            signatureDetectors: config.signatureDetectors,
+            onDetectorError: (_, error, stack) => host.report(error, stack),
+          ),
         ),
       ),
     );
@@ -224,10 +247,7 @@ class QuoteFolds {
       element = element.parent
     ) {
       final style = _styleOf(element);
-      if (style.display == CssDisplay.none ||
-          style.opacity == 0 ||
-          _clipsToNothing(style) ||
-          !_inNormalFlow(element, style)) {
+      if (_hidesContent(style) || !_inNormalFlow(element, style)) {
         return false;
       }
       if (identical(element, root)) break;
@@ -331,6 +351,12 @@ class QuoteFolds {
     }
     return null;
   }
+
+  /// Whether nothing in a box with [style] is seen.
+  static bool _hidesContent(HtmlStyle style) =>
+      style.display == CssDisplay.none ||
+      style.opacity == 0 ||
+      _clipsToNothing(style);
 
   static bool _clipsToNothing(HtmlStyle style) {
     if (style.overflowHidden != true) return false;
@@ -467,29 +493,35 @@ final class _Decision {
 /// The key of a cached [_DocumentPlan].
 @immutable
 final class _PlanKey {
-  const _PlanKey(this.root, this.quotes, this.signatures);
+  const _PlanKey(this.root, this.quotes, this.signatures, this.isForwarded);
 
   final dom.Element root;
   final List<HtmlQuoteDetector>? quotes;
   final List<HtmlSignatureDetector>? signatures;
+
+  /// What the message's subject says about its ambiguous sections.
+  final bool? isForwarded;
 
   @override
   bool operator ==(Object other) =>
       other is _PlanKey &&
       identical(other.root, root) &&
       listEquals(other.quotes, quotes) &&
-      listEquals(other.signatures, signatures);
+      listEquals(other.signatures, signatures) &&
+      other.isForwarded == isForwarded;
 
   @override
   int get hashCode => Object.hash(
     identityHashCode(root),
     quotes == null ? null : Object.hashAll(quotes!),
     signatures == null ? null : Object.hashAll(signatures!),
+    isForwarded,
   );
 }
 
 /// The outermost sections of a document and the sibling nodes each would
-/// fold, computed once per document and set of detectors.
+/// fold, computed once per document, set of detectors and what the subject
+/// says.
 final class _DocumentPlan {
   _DocumentPlan(this.order, this.sections) {
     for (final section in sections) {
@@ -632,11 +664,13 @@ final class _FoldSection {
   /// The parent and the first and last child index of the sibling nodes
   /// [section] covers, without blank text and comments at either end; null
   /// when the section starts or ends inside a node's text or across
-  /// parents. A section that runs to the end of the document folds to the
-  /// end of its parent.
+  /// parents. A section that starts an ancestor's child and ends beside that
+  /// child (iOS Mail's attribution, in a box of its own) covers the whole
+  /// child. A section that runs to the end of the document folds to the end
+  /// of its parent.
   static (dom.Element, int, int)? _siblingRange(HtmlDetectedSection section) {
     final startContainer = section.startContainer;
-    final dom.Element parent;
+    dom.Element parent;
     int first;
     if (startContainer is dom.Text) {
       final offset = section.startOffset;
@@ -653,9 +687,20 @@ final class _FoldSection {
     } else {
       return null;
     }
+    final endContainer = section.endContainer;
+    if (!section.extendsToEnd) {
+      final endParent = endContainer is dom.Element
+          ? endContainer
+          : endContainer.parent;
+      while (!identical(parent, endParent) && _startsBlank(parent, first)) {
+        final container = parent.parent;
+        if (container == null) break;
+        first = indexOfChildNode(container.nodes, parent);
+        parent = container;
+      }
+    }
     final children = parent.nodes;
     int last;
-    final endContainer = section.endContainer;
     if (section.extendsToEnd) {
       last = children.length - 1;
     } else if (identical(endContainer, parent)) {
@@ -680,6 +725,19 @@ final class _FoldSection {
       last--;
     }
     return first > last ? null : (parent, first, last);
+  }
+
+  /// Whether [parent] has nothing but blank text, comments and line breaks
+  /// before its child [index].
+  static bool _startsBlank(dom.Element parent, int index) {
+    final children = parent.nodes;
+    for (var i = 0; i < index; i++) {
+      final child = children[i];
+      if (_isIgnorable(child)) continue;
+      if (child is dom.Element && child.localName == 'br') continue;
+      return false;
+    }
+    return true;
   }
 }
 
@@ -753,9 +811,7 @@ final class _ContentScan {
           continue;
         }
         final style = folds._styleOf(node);
-        if (style.display == CssDisplay.none ||
-            style.opacity == 0 ||
-            QuoteFolds._clipsToNothing(style)) {
+        if (QuoteFolds._hidesContent(style)) {
           i = order.lastOf(i) + 1;
           continue;
         }
@@ -783,7 +839,7 @@ final class _ContentScan {
   static bool _textHidden(HtmlStyle style) =>
       style.visibilityHidden == true ||
       style.resolvedFontSize <= 1 ||
-      (style.color?.a ?? 1) == 0;
+      style.hasInvisibleTextColor;
 
   bool _isTrackingPixel(dom.Element image, HtmlStyle style) {
     final rootFontSize = folds.session.rootStyle.resolvedFontSize;

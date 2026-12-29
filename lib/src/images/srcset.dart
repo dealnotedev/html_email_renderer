@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show internal;
 import 'package:html/dom.dart' as dom;
 
@@ -43,6 +45,14 @@ bool _isSpace(int unit) =>
 final _validFloat = RegExp(r'^-?(\d+|\d*\.\d+)([eE][+-]?\d+)?$');
 final _validInteger = RegExp(r'^\d+$');
 
+/// The pixels of a `w` or `h` descriptor, or null for an invalid one: not a
+/// positive integer, or one no image can have (more than 32 bits).
+int? _positiveInteger(String value) {
+  if (!_validInteger.hasMatch(value)) return null;
+  final result = int.tryParse(value);
+  return result == null || result <= 0 || result > 0x7FFFFFFF ? null : result;
+}
+
 /// Parses a `srcset` attribute with the HTML algorithm ("parse a srcset
 /// attribute"): candidates are separated by commas, a URL may itself
 /// contain commas, and each takes at most one `x` or `w` descriptor (an
@@ -63,11 +73,14 @@ List<HtmlSrcsetCandidate> htmlParseSrcset(String input) {
     while (position < length && !_isSpace(input.codeUnitAt(position))) {
       position++;
     }
-    var url = input.substring(urlStart, position);
+    var urlEnd = position;
+    while (urlEnd > urlStart && input.codeUnitAt(urlEnd - 1) == 0x2C) {
+      urlEnd--;
+    }
+    final url = input.substring(urlStart, urlEnd);
     final descriptors = <String>[];
-    if (url.endsWith(',')) {
-      url = url.replaceFirst(RegExp(r',+$'), '');
-    } else {
+    // A comma after the URL ends the candidate.
+    if (urlEnd == position) {
       // Tokenize the descriptors up to the next comma outside parentheses.
       while (position < length && _isSpace(input.codeUnitAt(position))) {
         position++;
@@ -117,13 +130,11 @@ List<HtmlSrcsetCandidate> htmlParseSrcset(String input) {
       final value = descriptor.substring(0, descriptor.length - 1);
       switch (descriptor[descriptor.length - 1]) {
         case 'w':
-          if (width != null ||
-              density != null ||
-              !_validInteger.hasMatch(value)) {
+          if (width != null || density != null) {
             error = true;
           } else {
-            width = int.parse(value);
-            if (width <= 0) error = true;
+            width = _positiveInteger(value);
+            if (width == null) error = true;
           }
         case 'x':
           if (width != null ||
@@ -133,16 +144,14 @@ List<HtmlSrcsetCandidate> htmlParseSrcset(String input) {
             error = true;
           } else {
             density = double.parse(value);
-            if (density < 0) error = true;
+            if (density < 0 || !density.isFinite) error = true;
           }
         case 'h':
-          if (height != null ||
-              density != null ||
-              !_validInteger.hasMatch(value)) {
+          if (height != null || density != null) {
             error = true;
           } else {
-            height = int.parse(value);
-            if (height <= 0) error = true;
+            height = _positiveInteger(value);
+            if (height == null) error = true;
           }
         default:
           error = true;
@@ -404,7 +413,9 @@ int _conditionEnd(String entry) {
     }
     if (depth == 0 && end > 0 && i >= end && !_isSpace(char.codeUnitAt(0))) {
       // A word after a group: `and`, `or` continue the condition.
-      final rest = entry.substring(i).toLowerCase();
+      final rest = entry
+          .substring(i, math.min(i + 4, entry.length))
+          .toLowerCase();
       if (rest.startsWith('and ') ||
           rest.startsWith('or ') ||
           rest.startsWith('and(') ||

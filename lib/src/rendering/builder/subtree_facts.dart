@@ -26,6 +26,7 @@ class ElementFacts {
     required this.hasLink,
     required this.hasPercentWidth,
     this.hasPositioned = false,
+    this.hasHostContent = false,
   });
 
   /// The facts of a `display:none` element.
@@ -79,6 +80,10 @@ class ElementFacts {
   /// Whether the subtree contains a positioned or translated box. Such boxes, like
   /// floats, switch the build to float flows.
   final bool hasPositioned;
+
+  /// Whether a host handler renders an element of the subtree. Its widgets
+  /// may not report intrinsic sizes.
+  final bool hasHostContent;
 
   /// Whether the subtree has text that is not collapsible white space.
   bool get hasVisibleText => textLength > 0;
@@ -183,6 +188,7 @@ class SubtreeFacts {
             position != 'revert') ||
         (transform != null &&
             CssValues.translations(transform)?.isNotEmpty == true);
+    var hasHostContent = session.registry.handlesForAnalysis(element);
     for (final node in element.nodes) {
       if (node is dom.Text) {
         final text = node.text;
@@ -201,6 +207,7 @@ class SubtreeFacts {
         hasLink = hasLink || child.hasLink;
         hasPercentWidth = hasPercentWidth || child.hasPercentWidth;
         hasPositioned = hasPositioned || child.hasPositioned;
+        hasHostContent = hasHostContent || child.hasHostContent;
       }
     }
     final blockLevel =
@@ -227,6 +234,7 @@ class SubtreeFacts {
       hasLink: hasLink,
       hasPercentWidth: hasPercentWidth,
       hasPositioned: hasPositioned,
+      hasHostContent: hasHostContent,
     );
   }
 

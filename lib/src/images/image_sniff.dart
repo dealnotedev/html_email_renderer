@@ -44,6 +44,40 @@ String? htmlSniffImageType(Uint8List bytes) {
   return null;
 }
 
+/// Whether [bytes] are an image the platform decodes at a reduced size
+/// without holding all of its pixels first: a JPEG whose one scan has all of
+/// its components. A progressive one, and one with a scan per component, is
+/// held whole while it decodes, like the images of every other format.
+bool htmlDecodesReduced(Uint8List bytes) {
+  if (htmlSniffImageType(bytes) != 'image/jpeg') return false;
+  int? components;
+  var i = 2;
+  while (i + 4 < bytes.length && bytes[i] == 0xFF) {
+    final marker = bytes[i + 1];
+    if (marker == 0xFF) {
+      i++; // A fill byte.
+      continue;
+    }
+    // The start of the scan, with its number of components.
+    if (marker == 0xDA) return bytes[i + 4] == components;
+    // A frame header: 0xC0 and 0xC1 are sequential, 0xC4 (Huffman tables)
+    // and 0xCC (arithmetic coding) are other segments.
+    if (marker == 0xC0 || marker == 0xC1) {
+      if (i + 9 >= bytes.length) return false;
+      components = bytes[i + 9];
+    } else if (marker >= 0xC2 &&
+        marker <= 0xCF &&
+        marker != 0xC4 &&
+        marker != 0xCC) {
+      return false;
+    }
+    final length = bytes[i + 2] << 8 | bytes[i + 3];
+    if (length < 2) return false;
+    i += 2 + length;
+  }
+  return false;
+}
+
 /// Whether [bytes] (or the declared [contentType]) are SVG markup: an
 /// optional byte order mark and whitespace, then `<svg`, or an XML
 /// declaration (with comments or a doctype) followed by `<svg`.

@@ -172,6 +172,7 @@ class FlexLayout {
         lineClamp: column && (flexbox.lineClamp ?? 0) > 0
             ? flexbox.lineClamp
             : null,
+        adaptive: session.adaptiveOverflow,
       );
     }
     final column = style.flexDirection == Axis.vertical;
@@ -196,6 +197,7 @@ class FlexLayout {
       fontSize: style.resolvedFontSize,
       rootFontSize: rootFontSize,
       textDirection: style.textDirection,
+      adaptive: session.adaptiveOverflow,
       shrinkWrap: shrinkWrap,
     );
   }
@@ -407,6 +409,8 @@ class FlexLayout {
             style.isFlexContainer ? CssDisplay.flex : CssDisplay.block,
           _ => null,
         },
+        // The container's legacy alignment does not place its items.
+        blockAlign: TextAlign.start,
         resets: const {'float'},
       ),
     );

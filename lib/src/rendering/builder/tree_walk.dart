@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
 
+import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/css_length.dart';
 import '../../css/css_values.dart' show CssSizingKeyword, CssValues;
 import '../../css/html_style.dart';
@@ -10,7 +11,6 @@ import '../html_render_context.dart';
 import '../layout/block_column.dart';
 import '../layout/block_overflow_scroll.dart';
 import '../layout/intrinsic_sizing.dart';
-import 'box_decoration.dart';
 import 'build_session.dart';
 import 'float_layout.dart' show floatFlowOf;
 import 'margin_collapse.dart';
@@ -92,7 +92,21 @@ class TreeWalk {
             after: canvasEdge(insideBottom),
           )
         : withVerticalMargins(content, top: insideTop, bottom: insideBottom);
-    final box = session.boxes.decorate(content, style, verticalMargins: false);
+    var box = session.boxes.decorate(content, style, verticalMargins: false);
+    // A body with a fixed width scrolls like any other block.
+    final width = resolveAbsoluteLength(
+      style.width,
+      style.resolvedFontSize,
+      rootFontSize,
+    );
+    if (session.adaptiveOverflow && width != null) {
+      box = HtmlBlockScroller.adaptive(
+        message: session.messageEpoch,
+        kind: HtmlWideContentKind.block,
+        textDirection: style.textDirection,
+        child: box,
+      );
+    }
     final root = session.positions.closeRoot(
       withVerticalMargins(box, top: outsideTop, bottom: outsideBottom),
     );
@@ -190,7 +204,9 @@ class TreeWalk {
                   () => buildContents(node, style),
                 )
               : buildContents(node, style);
-          session.floats.noteFloats(built);
+          session.floats
+            ..noteFloats(built, node.parent)
+            ..shareFloats(node);
           results.addAll(built);
           continue;
         }
@@ -201,7 +217,10 @@ class TreeWalk {
         flushAnonymousCells();
         final built = buildNode(node, inherited, resolvedStyle: style);
         // The content after a float flows around it.
-        session.floats.noteFloats(built);
+        session.floats.noteFloats(built, node.parent);
+        if (style.display == CssDisplay.inline) {
+          session.floats.shareFloats(node);
+        }
         results.addAll(built);
       } else {
         if (anonymousCells.isNotEmpty &&
@@ -251,19 +270,21 @@ class TreeWalk {
       );
       // Fragment targets record what they were rendered as.
       final fragments = session.fragmentTargets?..enter(node);
-      final built = session.accessibility.needsAnnotation(node, style)
+      // HtmlOverflowStrategy.adaptive and scrollableBlocks: wide blocks
+      // scroll alone, inside the semantics around them.
+      final scrolls = session.adaptiveOverflow || session.scrollableBlocks;
+      List<HtmlBuildResult> scrolled(List<HtmlBuildResult> results) =>
+          scrolls ? wrapScrollableBlocks(node, ctx, results) : results;
+      final annotated = session.accessibility.needsAnnotation(node, style);
+      final built = annotated
           ? session.accessibility.build(
               node,
               ctx,
-              () => buildElement(node, ctx),
+              () => scrolled(buildElement(node, ctx)),
             )
           : buildElement(node, ctx);
       fragments?.built(node, built);
-      // HtmlOverflowStrategy.scrollableBlocks: wide blocks scroll alone.
-      if (session.scrollableBlocks) {
-        return wrapScrollableBlocks(node, ctx, built);
-      }
-      return built;
+      return annotated ? built : scrolled(built);
     }
     return const [];
   }
@@ -306,7 +327,7 @@ class TreeWalk {
       ),
       ctx.style,
       sizes,
-      alignment: BoxDecorator.blockAlignment,
+      alignment: session.boxes.blockAlignment,
     );
     // `height: stretch` fills the height its containing block offers (a
     // table cell stretched to its row); the style holds it as `auto`.

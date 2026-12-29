@@ -599,8 +599,8 @@ enum CssBackgroundBox {
   /// The content box.
   contentBox,
 
-  /// `background-clip: text`: the background shows through the text only.
-  /// Not painted (the text keeps its colour).
+  /// `background-clip: text`: the background shows through the text only,
+  /// behind the text's own colour.
   text,
 }
 

@@ -54,6 +54,35 @@ void main() {
     expect(controller.selectedText, 'A\tB\nC\tD');
   });
 
+  testWidgets('text painted with its background is ordinary text', (
+    tester,
+  ) async {
+    const clipped =
+        'background:linear-gradient(90deg,#f00,#00f);'
+        '-webkit-background-clip:text;color:transparent';
+    final semantics = tester.ensureSemantics();
+    final links = <HtmlLinkInfo>[];
+    await _pumpMaterial(
+      tester,
+      '<h1 style="$clipped">Big sale</h1><p>Only <span style="$clipped">today'
+      '</span> at <a href="https://example.com/" style="$clipped">our shop</a>'
+      '</p>',
+      controller,
+      config: HtmlRenderConfig(links: HtmlLinkCallbacks(onTap: links.add)),
+    );
+    controller.selectAll();
+    await tester.pump();
+    expect(controller.selectedText, 'Big sale\n\nOnly today at our shop');
+    controller.clearSelection();
+    expect((await controller.find('sale')).matchCount, 1);
+    expect((await controller.find('only today')).matchCount, 1);
+    expect(find.bySemanticsLabel('Big sale'), findsOneWidget);
+    tester.semantics.tap(find.semantics.byLabel('our shop'));
+    expect(links.single.text, 'our shop');
+    expect(tester.takeException(), isNull);
+    semantics.dispose();
+  });
+
   testWidgets('copySelection writes the clipboard and keeps the selection', (
     tester,
   ) async {

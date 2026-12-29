@@ -33,7 +33,9 @@ import '../builder/float_layout.dart' show FloatColumnResult;
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../html_render_context.dart';
+import '../layout/fitting_width.dart' show CssMinContentBox;
 import '../layout/float_flow.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/inline_vertical_align.dart';
 import '../layout/percent_boxes.dart' show PercentMathSides;
 import '../layout/positioned_box.dart' show CssPositionedBorderBox;
@@ -706,7 +708,10 @@ class ImageHandler extends HtmlElementHandler {
 
     if (style.display == CssDisplay.block) {
       Widget block = Align(
-        alignment: _blockAlignment(style),
+        // CSS `text-align` aligns inline content only, so it does not move a
+        // `display:block` image; the legacy HTML alignment of its container
+        // does, as in browsers (`text-align: -webkit-center`).
+        alignment: context.builder.session.boxes.blockAlignment(style),
         heightFactor: 1,
         child: child,
       );
@@ -744,20 +749,19 @@ class ImageHandler extends HtmlElementHandler {
         parentFontSize: context.builder.session.resolver.parentFontSizeOf(
           element,
         ),
+        // The line scales the image and its shift with it.
         rootFontSize: context.builder.session.rootStyle.resolvedFontSize,
-        textScaler:
-            MediaQuery.maybeTextScalerOf(context.buildContext) ??
-            TextScaler.noScaling,
       ),
     };
     if (shift != null &&
         (shift != 0 || verticalAlign == 'top' || verticalAlign == 'bottom')) {
       final aligned = alignedInlineBox(
-        child,
+        InlineImageTextScale(child: child),
         verticalAlign: verticalAlign,
         shift: shift,
         clipsOverflow: true,
         dryDescent: 0,
+        picture: true,
       );
       return [
         InlineResult(
@@ -792,7 +796,7 @@ class ImageHandler extends HtmlElementHandler {
           // An image is replaced content. A link's text decoration must not
           // turn into a line across the image's rectangular placeholder.
           style: const TextStyle(decoration: TextDecoration.none),
-          child: child,
+          child: InlineImageTextScale(child: child),
         ),
       ),
     ];
@@ -878,7 +882,7 @@ class ImageHandler extends HtmlElementHandler {
               alignment: a.alignment,
               baseline: a.baseline,
               style: a.style,
-              child: slot(a.child, b.child),
+              child: InlineImageTextScale(child: slot(a.child, b.child)),
             ),
           ),
         ];
@@ -944,21 +948,6 @@ class ImageHandler extends HtmlElementHandler {
     top: marginOf(margin?.top, style, rootFontSize),
     bottom: marginOf(margin?.bottom, style, rootFontSize),
   );
-
-  /// Placement of a block-level image. CSS `text-align` aligns inline content
-  /// only, so it does not move a `display:block` image; the legacy HTML
-  /// alignment hints (`<center>`, `align="center"`) do, as in browsers
-  /// (`text-align: -webkit-center`).
-  static Alignment _blockAlignment(HtmlStyle style) {
-    final align =
-        style.blockAlign ??
-        (style.legacyTextAlign == true ? style.textAlign : null);
-    return switch (align) {
-      TextAlign.center => Alignment.topCenter,
-      TextAlign.right || TextAlign.end => Alignment.topRight,
-      _ => Alignment.topLeft,
-    };
-  }
 
   /// Whether [src] names a JPEG image: a photo without transparency.
   static bool _isPhoto(String src) {
@@ -1675,7 +1664,7 @@ class _MaxWidthFull extends SingleChildRenderObjectWidget {
   }
 }
 
-class _RenderMaxWidthFull extends RenderShiftedBox {
+class _RenderMaxWidthFull extends RenderShiftedBox implements CssMinContentBox {
   _RenderMaxWidthFull(
     this._naturalWidth,
     this._naturalHeight,
@@ -1892,6 +1881,12 @@ class _RenderMaxWidthFull extends RenderShiftedBox {
     }
     return constraints.constrain(Size(width, height));
   }
+
+  // An image sized by a percentage has no width of its own in CSS either.
+  @override
+  double get minContentWidth => _widthFactor != null || _maxWidthFactor != null
+      ? getMinIntrinsicWidth(double.infinity)
+      : getMaxIntrinsicWidth(double.infinity);
 
   // Min-intrinsic width 0: the image may shrink to fit (CSS max-width:100%).
   @override

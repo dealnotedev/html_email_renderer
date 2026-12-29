@@ -38,6 +38,7 @@ final class PlainTextSection {
     required this.last,
     this.attribution,
     this.blockStart,
+    this.isAmbiguous = false,
   });
 
   /// What the section is.
@@ -59,6 +60,11 @@ final class PlainTextSection {
   /// (after its attribution).
   final int? blockStart;
 
+  /// Whether the section's separator is the same for a reply and a forward
+  /// (Outlook's), so [kind] is only what it is without a subject or a note
+  /// that says otherwise (see `HtmlDetectedSection.isAmbiguous`).
+  final bool isAmbiguous;
+
   @override
   bool operator ==(Object other) =>
       other is PlainTextSection &&
@@ -67,11 +73,19 @@ final class PlainTextSection {
       other.first == first &&
       other.last == last &&
       other.attribution == attribution &&
-      other.blockStart == blockStart;
+      other.blockStart == blockStart &&
+      other.isAmbiguous == isAmbiguous;
 
   @override
-  int get hashCode =>
-      Object.hash(kind, depth, first, last, attribution, blockStart);
+  int get hashCode => Object.hash(
+    kind,
+    depth,
+    first,
+    last,
+    attribution,
+    blockStart,
+    isAmbiguous,
+  );
 
   @override
   String toString() =>
@@ -109,9 +123,10 @@ const int _maxLooseSignatureLines = 15;
 /// - A separator at depth d (`-----Original Message-----` and its
 ///   translations, Thunderbird's `-------- Original Message --------`, a
 ///   rule of ten or more underscores followed within two lines by a
-///   `From:` header line, which are replies, or Gmail's, Thunderbird's and
-///   Apple Mail's forward separators) starts a section that runs to the end
-///   of depth d's scope (until the depth drops below d).
+///   `From:` header line, which introduce replies and forwards alike, or
+///   Gmail's, Thunderbird's and Apple Mail's forward separators) starts a
+///   section that runs to the end of depth d's scope (until the depth drops
+///   below d).
 /// - Each block of depth-1 lines is a quote section, with its attribution:
 ///   the last paragraph at depth 0 directly before it (at most one empty
 ///   line between them) of at most three source lines or 300 characters,
@@ -157,6 +172,8 @@ PlainTextStructure findPlainTextStructure(
         first: i,
         last: scopeEnd[i],
         attribution: lines[i].text.trim(),
+        // Outlook writes the same separators for a reply and a forward.
+        isAmbiguous: kind == HtmlMessageSectionKind.quote,
       ),
     );
   }

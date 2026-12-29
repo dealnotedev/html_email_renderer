@@ -347,8 +347,18 @@ void main() {
         const HtmlRenderConfig(overflow: HtmlOverflowStrategy.scrollableBlocks),
       );
       expect(
-        blocks.copyWith(overflow: HtmlOverflowStrategy.clip),
+        blocks.copyWith(overflow: HtmlOverflowStrategy.adaptive),
         const HtmlRenderConfig(),
+      );
+    });
+
+    test('content that does not fit scrolls on its own by default', () {
+      expect(const HtmlRenderConfig().overflow, HtmlOverflowStrategy.adaptive);
+      const clip = HtmlRenderConfig(overflow: HtmlOverflowStrategy.clip);
+      expect(clip, isNot(const HtmlRenderConfig()));
+      expect(
+        const HtmlRenderConfig().copyWith(overflow: HtmlOverflowStrategy.clip),
+        clip,
       );
     });
   });

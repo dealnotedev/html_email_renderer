@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
@@ -125,6 +127,15 @@ class BuildSession {
   /// Whether `HtmlOverflowStrategy.scrollableBlocks` wraps the block boxes
   /// wider than their space in horizontal scrollers. Set by the view.
   bool scrollableBlocks = false;
+
+  /// Counts the messages the view has shown: the blocks of another message
+  /// do not start where the reader scrolled the last one's to. Set by the
+  /// view.
+  int messageEpoch = 0;
+
+  /// Whether `HtmlOverflowStrategy.adaptive` lays the message out: words
+  /// stay whole and the blocks that still do not fit scroll.
+  bool get adaptiveOverflow => config.overflow == HtmlOverflowStrategy.adaptive;
 
   /// What the links of this build resolve against. Immutable, so a link's
   /// description closure may keep it.
@@ -356,6 +367,16 @@ class BuildSession {
       .findAncestorWidgetOfExactType<Localizations>()
       ?.locale;
 
+  /// The system text scale, read without subscribing to it: the view counts
+  /// it among the inputs of a build and builds the message again when it
+  /// changes, not whenever the view moves in the tree.
+  late final TextScaler textScaler =
+      buildContext
+          .getInheritedWidgetOfExactType<MediaQuery>()
+          ?.data
+          .textScaler ??
+      TextScaler.noScaling;
+
   // --- Outputs ---
 
   /// Gesture recognizers created during this build (links). Disposed by the
@@ -396,6 +417,28 @@ class BuildSession {
     _readsAvailableWidth = true;
     return resolver.availableWidth;
   }
+
+  // The widths at which every answer of [fitsWidth] stays the same.
+  double _narrowest = double.negativeInfinity;
+  double _tooWide = double.infinity;
+
+  /// Whether the email is laid out at least [needed] px wide. Unlike reading
+  /// [availableWidth], the question alone does not tie the build to one
+  /// width: it holds wherever the answer is the same ([holdsAt]).
+  bool fitsWidth(double needed) {
+    final fits = resolver.availableWidth >= needed;
+    if (fits) {
+      _narrowest = math.max(_narrowest, needed);
+    } else {
+      _tooWide = math.min(_tooWide, needed);
+    }
+    return fits;
+  }
+
+  /// Whether this build would make the same decisions at [width] (inside the
+  /// same media interval).
+  bool holdsAt(double width) =>
+      !_readsAvailableWidth && width >= _narrowest && width < _tooWide;
 
   // --- Box nesting budget (a scoped counter) ---
 

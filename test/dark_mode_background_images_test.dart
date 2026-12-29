@@ -78,6 +78,113 @@ const _patterned =
     '</td></tr></table></body>';
 
 void main() {
+  // `background-clip: text`: the background is what is read, so it adapts
+  // like text on the canvas, not like a surface.
+  group('a background painted through the text', () {
+    const clip = '-webkit-background-clip:text;color:transparent';
+    // The least contrast on [backdrop] of [style]'s text, between the stops
+    // of a gradient too.
+    double least(HtmlStyle style, Color backdrop) {
+      final color = style.toTextStyle().color!;
+      if (color.a > 0) return _contrast(color, backdrop);
+      final stops = _stops(style);
+      return [
+        for (var i = 0; i + 1 < stops.length; i++)
+          for (var t = 0.0; t <= 1; t += 0.05)
+            _contrast(Color.lerp(stops[i], stops[i + 1], t)!, backdrop),
+      ].reduce((a, b) => a < b ? a : b);
+    }
+
+    test('is as readable as ordinary text of its size', () {
+      for (final colors in [
+        '#f00,#00f',
+        '#667eea,#764ba2',
+        '#111,#444',
+        '#ffd700,#ff8c00',
+        '#0f0,#00f,#f0f',
+        '#fff,#00f',
+        'rgba(0,0,0,.4),#00f',
+      ]) {
+        final gradient = 'background:linear-gradient(90deg,$colors);$clip';
+        final styles = _forcedDark(
+          '<h1 id="large" style="font-size:32px;$gradient">Heading</h1>'
+          '<p id="small" style="font-size:14px;$gradient">Paragraph</p>',
+        );
+        expect(least(styles['large']!, _canvas), greaterThanOrEqualTo(3));
+        expect(least(styles['small']!, _canvas), greaterThanOrEqualTo(4.5));
+        // Still a gradient.
+        expect(_stops(styles['large']!).toSet(), hasLength(greaterThan(1)));
+      }
+    });
+
+    test('a colour clipped to the text adapts like text too', () {
+      final style = _forcedDark(
+        '<h1 id="t" style="background:#003;$clip">Heading</h1>',
+      )['t']!;
+      expect(style.backgroundColor!.computeLuminance(), greaterThan(0.1));
+      expect(_contrast(style.backgroundColor!, _canvas), greaterThan(3));
+    });
+
+    test('is no backdrop for the text inside', () {
+      final styles = _forcedDark(
+        '<h1 id="t" style="background:linear-gradient(#ff0,#ff0);$clip">Sale '
+        '<span id="own" style="color:#333">today</span></h1>'
+        '<h1><span id="plain" style="color:#333">today</span></h1>',
+      );
+      expect(styles['own']!.color, styles['plain']!.color);
+    });
+
+    test('keeps colours that already read on a dark surface', () {
+      final style = _forcedDark(
+        '<div style="background:#1a1a2e"><h1 id="t" style="'
+        'background:linear-gradient(90deg,#ffffff,#a5b4fc);$clip">Hero</h1>'
+        '</div>',
+      )['t']!;
+      expect(_stops(style), const [Color(0xffffffff), Color(0xffa5b4fc)]);
+    });
+
+    test('one solid colour where the contrast is not known', () {
+      final many = [for (var i = 0; i < 80; i++) i.isEven ? '#a00' : '#00a'];
+      for (final background in [
+        'background-image:url(https://example.com/texture.png)',
+        'background-image:linear-gradient(90deg,${many.join(',')})',
+      ]) {
+        final styles = _forcedDark(
+          '<h1 id="t" style="$background;$clip">Sale '
+          '<b id="inner" style="-webkit-text-fill-color:transparent">now</b> '
+          '<b id="own" style="color:#0a0">here</b></h1>',
+        );
+        for (final id in ['t', 'inner', 'own']) {
+          final color = styles[id]!.toTextStyle().color!;
+          expect(color.a, 1, reason: id);
+          expect(_contrast(color, _canvas), greaterThanOrEqualTo(3));
+        }
+        expect(styles['inner']!.toTextStyle().color, styles['t']!.color);
+        expect(styles['own']!.color, isNot(styles['t']!.color));
+        expect(styles['t']!.backgroundLayers?.images, isNull);
+      }
+    });
+
+    test('text that could not be seen stays so', () {
+      final style = _forcedDark(
+        '<p id="t" style="background:linear-gradient(#fff,#fefefe);$clip">'
+        'Preheader</p>',
+      )['t']!;
+      expect(least(style, _canvas), lessThan(1.2));
+    });
+
+    test('-webkit-text-fill-color adapts like a text colour', () {
+      final styles = _forcedDark(
+        '<p id="fill" style="-webkit-text-fill-color:#003366">Text</p>'
+        '<p id="color" style="color:#003366">Text</p>',
+      );
+      expect(
+        styles['fill']!.toTextStyle().color,
+        styles['color']!.toTextStyle().color,
+      );
+    });
+  });
+
   group('blocked background images', () {
     test('a blocked pattern frame adapts like a plain background', () {
       final styles = _forcedDark(_patterned, imagesPaint: false);

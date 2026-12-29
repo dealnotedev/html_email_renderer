@@ -1,6 +1,8 @@
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/client_messages.dart';
+
 void main() {
   group('quoteDepth and stripQuoteMarkers', () {
     test('count leading markers with spaces between them', () {
@@ -126,6 +128,32 @@ void main() {
       ]) {
         expect(HtmlQuoteText.isForwardSeparator(line), isTrue, reason: line);
       }
+      for (final line in [
+        ...appleForwardPhrases,
+        '----- Forwarded Message -----',
+        '------- Forwarded Message -------',
+        '‐‐‐‐‐‐‐ Forwarded Message ‐‐‐‐‐‐‐',
+        '----- Message transmis -----',
+        '-------- Message transféré --------',
+        '-------- Messaggio inoltrato --------',
+        '-------- Mensaje reenviado --------',
+        '-------- Mensagem encaminhada --------',
+        '-------- Doorgestuurd bericht --------',
+        '-------- Treść przekazanej wiadomości --------',
+        '-------- Пересылаемое сообщение --------',
+        '----- Перенаправлене повідомлення -----',
+        '-------- İletilmiş İleti --------',
+        '-------- 転送メッセージ --------',
+        '-------- 转发的消息 --------',
+      ]) {
+        expect(HtmlQuoteText.isForwardSeparator(line), isTrue, reason: line);
+      }
+      expect(
+        HtmlQuoteText.isForwardSeparator(
+          '-------- Конец пересылаемого сообщения --------',
+        ),
+        isFalse,
+      );
       expect(HtmlQuoteText.isForwardSeparator('Forwarded to you'), isFalse);
       expect(HtmlQuoteText.isForwardSeparator('---'), isFalse);
     });
@@ -165,6 +193,10 @@ void main() {
         '寄件者:',
         '差出人:',
         '보낸 사람:',
+        'Від:',
+        'Kimden:',
+        'Gönderen:',
+        '寄件人:',
         '*From:* Ann',
       ]) {
         expect(
@@ -203,6 +235,137 @@ void main() {
     });
   });
 
+  group('isForwardedBySubject', () {
+    test('forward prefixes', () {
+      for (final subject in [
+        'FW: Budget',
+        'Fwd: Budget',
+        'fwd:Budget',
+        ' FW : Budget',
+        'WG: Budget',
+        'TR : Budget',
+        'RV: Budget',
+        'ENC: Budget',
+        'I: Budget',
+        'PD: Budget',
+        'Doorst: Budget',
+        'İLT: Budget',
+        'Пересл: Бюджет',
+        'Переслано: Бюджет',
+        '転送: 予算',
+        '转发：预算',
+        'FW: RE: Budget',
+        'Fwd[2]: Budget',
+        '[Fwd: Budget]',
+        '[EXTERNAL] FW: Budget',
+        '[team] [EXTERNAL] Fwd: Budget',
+      ]) {
+        expect(
+          HtmlQuoteText.isForwardedBySubject(subject),
+          isTrue,
+          reason: subject,
+        );
+      }
+    });
+
+    test('reply prefixes', () {
+      for (final subject in [
+        'Re: Budget',
+        'RE : Budget',
+        'Re[2]: Budget',
+        'Re(3): Budget',
+        'Re^2: Budget',
+        'AW: Budget',
+        'Antw: Budget',
+        'SV: Budget',
+        'RES: Budget',
+        'R: Budget',
+        'Odp: Budget',
+        'YNT: Budget',
+        'Отв: Бюджет',
+        'Відповідь: Бюджет',
+        '返信: 予算',
+        '答复: 转发: 预算',
+        'RE: FW: Budget',
+        '[EXTERNAL] Re: Budget',
+      ]) {
+        expect(
+          HtmlQuoteText.isForwardedBySubject(subject),
+          isFalse,
+          reason: subject,
+        );
+      }
+    });
+
+    test('no prefix', () {
+      for (final subject in [
+        null,
+        '',
+        'Budget',
+        'Budget: FW',
+        'Forward planning',
+        'Report: Re: Budget',
+        '[Budget: 2025] plan',
+        '[unclosed FW: Budget',
+        '[]',
+      ]) {
+        expect(
+          HtmlQuoteText.isForwardedBySubject(subject),
+          isNull,
+          reason: subject,
+        );
+      }
+    });
+  });
+
+  group('isCoveringNote', () {
+    test('next to no text, or a short text that points at the message', () {
+      for (final note in [
+        '',
+        'FYI',
+        'Ok.',
+        '👍👍👍👍👍👍',
+        'FYI, see below.',
+        'Hi Bob, please see below. Ann',
+        'Forwarding this to you.',
+        'Zur Info',
+        'Siehe unten.',
+        'Voir ci-dessous.',
+        'Para tu información.',
+        'Vedi sotto, grazie.',
+        'Segue abaixo.',
+        'Zie hieronder.',
+        'Zobacz poniżej.',
+        'Bilginize.',
+        'См. ниже.',
+        'Дивіться нижче.',
+        'ご参考まで。',
+        '请见下面，供参考。',
+      ]) {
+        expect(HtmlQuoteText.isCoveringNote(note), isTrue, reason: note);
+      }
+    });
+
+    test('a reply', () {
+      for (final note in [
+        'Thanks!',
+        'Reply text',
+        'Sounds good, see you on Friday.',
+        'Looking forward to it.',
+        'Danke, bis Freitag.',
+        'Спасибо, договорились.',
+        'わかりました。',
+        // A phrase inside another word: "fyi", "ter info", "ниже".
+        'Thanks for clarifying!',
+        'Do you have better info?',
+        'Согласен на снижение цены.',
+        'The dates below do not work: ${'we need two more weeks. ' * 5}',
+      ]) {
+        expect(HtmlQuoteText.isCoveringNote(note), isFalse, reason: note);
+      }
+    });
+  });
+
   group('adversarial lines finish within 100 ms', () {
     final lines = {
       'On + a×100k': 'On ${'a' * 100000}',
@@ -222,6 +385,9 @@ void main() {
         HtmlQuoteText.attributionLength([line, line], 0);
         HtmlQuoteText.isForwardSeparator(line);
         HtmlQuoteText.isOriginalMessageSeparator(line);
+        HtmlQuoteText.isForwardedBySubject(line);
+        HtmlQuoteText.isForwardedBySubject('[' * 1000);
+        HtmlQuoteText.isCoveringNote(line);
         HtmlQuoteText.isHeaderLabel(line);
         HtmlQuoteText.isHeaderBlock([line, line, line], 0);
         HtmlTrackerHeuristics.isTrackingUrl(

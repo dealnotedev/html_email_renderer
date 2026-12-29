@@ -8,6 +8,7 @@ import '../../css/css_values.dart' show CssTranslation, CssValues;
 import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import '../html_render_context.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/positioned_box.dart';
 import '../layout/shifted_text.dart' show hideOffsetText;
 import 'build_session.dart';
@@ -291,7 +292,7 @@ class PositionedLayout {
             alignment: placeholder.alignment,
             baseline: placeholder.baseline,
             style: placeholder.style,
-            child: wrap(placeholder.child),
+            child: SelfScaledInlineBox.wrapped(placeholder.child, wrap),
           ),
         );
       case InlineResult(:final span):
@@ -301,7 +302,7 @@ class PositionedLayout {
             alignment: span.alignment,
             baseline: span.baseline,
             style: span.style,
-            child: wrap(span.child),
+            child: SelfScaledInlineBox.wrapped(span.child, wrap),
           ),
           isWhitespaceOnly: result.isWhitespaceOnly,
         );

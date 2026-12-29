@@ -33,6 +33,7 @@ void main() {
             maxBytes: HtmlTestEnvironment.fuzzMaxBytes,
           ).next();
           for (final overflow in [
+            HtmlOverflowStrategy.adaptive,
             HtmlOverflowStrategy.clip,
             HtmlOverflowStrategy.fitToWidth,
           ]) {

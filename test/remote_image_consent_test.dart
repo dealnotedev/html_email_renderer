@@ -397,6 +397,17 @@ void main() {
             'span</span> b</p>',
         'https://example.com/bg3.png',
       ),
+      // An image painted through the text.
+      (
+        '<h1 style="background-image:url(https://example.com/bg4.png);'
+            '-webkit-background-clip:text;color:transparent">Heading</h1>',
+        'https://example.com/bg4.png',
+      ),
+      (
+        '<p>a <span style="background-image:url(https://example.com/bg5.png);'
+            '-webkit-background-clip:text;color:transparent">span</span> b</p>',
+        'https://example.com/bg5.png',
+      ),
     ]) {
       final controller = HtmlEmailController();
       addTearDown(controller.dispose);

@@ -214,6 +214,36 @@ void main() {
     expect(find.textContaining('c'), findsOneWidget);
   });
 
+  testWidgets('text without the box that would paint its background is solid', (
+    tester,
+  ) async {
+    const clipped =
+        'background:linear-gradient(90deg,#f00,#00f);'
+        '-webkit-background-clip:text;color:transparent';
+    Color drawn(String text) {
+      Color? color;
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+        rich.text.visitChildren((span) {
+          if (span is TextSpan && span.text == text) color = span.style?.color;
+          return true;
+        });
+      }
+      return color!;
+    }
+
+    await tester.pumpWidget(
+      _host(
+        '<h1 style="$clipped">Heading</h1>'
+        '<p>a <span style="$clipped">inline</span></p>'
+        '<table><tr><td style="$clipped">cell</td></tr></table>',
+        config: const HtmlRenderConfig(maxBoxNesting: 0),
+      ),
+    );
+    for (final text in ['Heading', 'inline', 'cell']) {
+      expect(drawn(text), const Color(0xff0000ff), reason: text);
+    }
+  });
+
   testWidgets('a custom handler can use the box budget', (tester) async {
     final depths = <int>[];
     await tester.pumpWidget(

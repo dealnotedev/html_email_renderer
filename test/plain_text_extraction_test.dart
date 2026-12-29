@@ -122,6 +122,20 @@ void main() {
         'Body',
       );
     });
+
+    test('transparent text that shows its background is not hidden', () {
+      const clipped =
+          'background:linear-gradient(red,blue);-webkit-background-clip:text;';
+      expect(
+        _text(
+          '<h1 style="${clipped}color:transparent">Big <b>sale</b></h1>'
+          '<p style="color:transparent">hidden</p>'
+          '<p style="-webkit-text-fill-color:transparent">hidden</p>'
+          '<p style="$clipped-webkit-text-fill-color:transparent">Today</p>',
+        ),
+        'Big sale\n\nToday',
+      );
+    });
   });
 
   group('filler', () {

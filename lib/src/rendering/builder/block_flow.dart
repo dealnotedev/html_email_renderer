@@ -7,6 +7,7 @@ import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import '../html_render_context.dart';
 import '../layout/block_column.dart';
+import '../layout/block_overflow_scroll.dart' show HtmlBlockScroller;
 import '../layout/fieldset_content.dart';
 import '../layout/float_flow.dart';
 import '../layout/positioned_box.dart' show CssOutlineLayer;
@@ -49,12 +50,14 @@ class BlockFlow {
         .where((r) => r is! InlineResult || !r.isWhitespaceOnly)
         .toList();
     // A clearing wrapper must stay a block: it starts below the floats
-    // before it, so its own float cannot join their row.
+    // before it, so its own float cannot join their row. So must one that
+    // clears its floats itself (a clearfix).
     if (!clears &&
         content.length == 1 &&
         content.single is ColumnResult &&
         session.floats.isFloatable(content.single as ColumnResult) &&
-        isBareBox(ctx.style)) {
+        isBareBox(ctx.style) &&
+        session.resolver.clearingBoxOf(element, before: false) == null) {
       return content;
     }
     return [
@@ -207,7 +210,7 @@ class BlockFlow {
     bool keepsEmptyLine = false,
   }) {
     final flowed = flowContent(
-      results,
+      _withClearingBoxes(element, style, results),
       style,
       allowVerticalOverflow: formattingRoot && session.flexItemStyle != null,
     );
@@ -258,10 +261,19 @@ class BlockFlow {
       );
     }
     if (wrapContent != null) content = wrapContent(content);
+    // The floats of a box without a formatting context of its own overhang
+    // it, unless a clearfix ends it below them.
+    final overhung =
+        shares &&
+        element != null &&
+        session.floats.holdsFloats(element) &&
+        session.resolver.clearingBoxOf(element, before: false)?.clear != 'both';
+    if (overhung) session.floats.shareFloats(element);
     var box = session.boxes.decorate(
       content,
       style,
       verticalMargins: false,
+      clipsCorners: !overhung,
       legendGap: legendGap,
     );
     if (wrap != null) box = wrap(box);
@@ -285,6 +297,41 @@ class BlockFlow {
       clears: clears,
       clearSide: clearSide,
     );
+  }
+
+  /// [results], the content of [element] (computed [style]), between the
+  /// boxes its `::before` and `::after` rules clear floats with: the
+  /// clearfix that makes a box as high as its floats
+  /// ([StyleResolver.clearingBoxOf]). Without floats they change nothing.
+  List<HtmlBuildResult> _withClearingBoxes(
+    dom.Element? element,
+    HtmlStyle style,
+    List<HtmlBuildResult> results,
+  ) {
+    final floats = session.floats..noteFloats(results, element);
+    if (element == null || !floats.floatMode || style.isFlexContainer) {
+      return results;
+    }
+    BlockResult? box({required bool before}) {
+      final box = session.resolver.clearingBoxOf(element, before: before);
+      if (box == null) return null;
+      return BlockResult.collapsible(
+        const SizedBox.shrink(),
+        // The margin above a block with clearance does not collapse through
+        // it (CSS 2.1 §8.3.1).
+        margins: box.root || floats.holdsFloats(element)
+            ? HtmlBlockMargins.none
+            : const HtmlBlockMargins.collapsedThrough(HtmlCollapsedMargin.zero),
+        clears: box.clear != null,
+        clearSide: _clearSide(box.clear, style),
+      );
+    }
+
+    final first = box(before: true);
+    final last = box(before: false);
+    return first == null && last == null
+        ? results
+        : [?first, ...results, ?last];
   }
 
   /// The [FloatAvoider] the flowed [children] start with, if any.
@@ -339,10 +386,15 @@ class BlockFlow {
   /// Display 3, CSS Multi-column, CSS Containment): `display: flow-root`,
   /// `grid` or `inline-grid` (laid out as blocks here), a multi-column
   /// container (`column-count`/`column-width` other than `auto`), or
-  /// `contain` with `layout` or `paint`. The margins of its content stay
-  /// inside it.
+  /// `contain` with `layout` or `paint`; and a `<fieldset>` and the items of
+  /// a grid. The margins and floats of its content stay inside it.
   bool establishesFormattingContext(dom.Element? element) {
     if (element == null) return false;
+    if (element.localName == 'fieldset') return true;
+    if (element.parent case final parent?) {
+      final around = session.owner.displayKeywordFor(parent);
+      if (around == 'grid' || around == 'inline-grid') return true;
+    }
     final declarations = session.owner.computedDeclarationsFor(element);
     if (declarations.isEmpty) return false;
     final display = declarations['display'];
@@ -470,7 +522,7 @@ class BlockFlow {
       final paragraph = paragraphs.build(buffer);
       if (paragraph != null) {
         placeContent();
-        out.add(paragraph);
+        out.add(paragraphs.scrollable(paragraph));
       }
       buffer.clear();
     }
@@ -596,6 +648,7 @@ class FlowedContent {
       node = switch (node) {
         Semantics(:final child) => child,
         FloatAvoider(:final child) => child,
+        HtmlBlockScroller(:final child) => child,
         SingleChildRenderObjectWidget(:final child) => child,
         _ => null,
       };

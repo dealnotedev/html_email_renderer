@@ -156,7 +156,9 @@ typedef HtmlAttachmentLoader = Future<Uint8List?> Function(String contentId);
 ///
 /// Images are decoded no larger than they are laid out (layout width times
 /// the device pixel ratio, see [decodeAtLayoutSize]), and never beyond
-/// [maxDecodedImageDimension] per side or [maxDecodedImagePixels] in area.
+/// [maxDecodedImageDimension] per side or [maxDecodedImagePixels] in area;
+/// an animation beyond them shows its first frame. An image with more than
+/// [maxSourceImagePixels] of its own does not load.
 ///
 /// Two resolvers with the same configuration are equal, so render
 /// configurations holding them can be compared.
@@ -172,11 +174,13 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
     this.maxRemoteImageBytes = 8 * 1024 * 1024,
     this.maxDecodedImageDimension = 8192,
     this.maxDecodedImagePixels = 16 * 1024 * 1024,
+    this.maxSourceImagePixels = 64 * 1024 * 1024,
     this.decodeAtLayoutSize = true,
   }) : assert(maxInlineImageBytes > 0),
        assert(maxRemoteImageBytes > 0),
        assert(maxDecodedImageDimension > 0),
-       assert(maxDecodedImagePixels > 0);
+       assert(maxDecodedImagePixels > 0),
+       assert(maxSourceImagePixels > 0);
 
   /// Shorthand for [remoteImages]: true means [HtmlRemoteImagePolicy.allowAll]
   /// (trackers skipped, private networks and bad ports refused), false
@@ -210,13 +214,28 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
   /// decompressed size counts.
   final int maxRemoteImageBytes;
 
-  /// Upper bound, in pixels, on the longer side of a decoded image.
+  /// Upper bound, in pixels, on the longer side of a decoded image. An
+  /// animation beyond it shows its first frame, scaled down.
   final int maxDecodedImageDimension;
 
   /// Upper bound on the decoded area (width x height) of an image. Bounding
   /// the area instead of each side keeps tall email slices (for example
-  /// 1200x8000) at full horizontal resolution.
+  /// 1200x8000) at full horizontal resolution. An animation beyond it shows
+  /// its first frame, scaled down.
   final int maxDecodedImagePixels;
+
+  /// Upper bound on the area (width x height) an image itself may have, 64
+  /// megapixels by default. The platform decodes PNG, GIF, WebP and most
+  /// other formats at their full size before it scales them down, at 4 bytes
+  /// per pixel, so a file of a few kilobytes can ask for gigabytes. A larger
+  /// image fails with [HtmlImageLoadFailure.tooLarge] once its header is
+  /// read, before that memory is allocated.
+  ///
+  /// A JPEG that is not progressive decodes at a reduced size and may have
+  /// four times as many pixels: a phone photo of 200 megapixels loads. An
+  /// animation beyond the decoded limits, whose frame is scaled in a second
+  /// bitmap, may have half as many. Lower the limit where memory is short.
+  final int maxSourceImagePixels;
 
   /// Whether `<img>` elements decode at most at their layout width times the
   /// device pixel ratio (rounded up to a coarse step) instead of their
@@ -283,6 +302,7 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
     int? maxRemoteImageBytes,
     int? maxDecodedImageDimension,
     int? maxDecodedImagePixels,
+    int? maxSourceImagePixels,
     bool? decodeAtLayoutSize,
   }) => DefaultHtmlImageResolver(
     allowRemoteImages: allowRemoteImages ?? this.allowRemoteImages,
@@ -297,6 +317,7 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
     maxDecodedImageDimension:
         maxDecodedImageDimension ?? this.maxDecodedImageDimension,
     maxDecodedImagePixels: maxDecodedImagePixels ?? this.maxDecodedImagePixels,
+    maxSourceImagePixels: maxSourceImagePixels ?? this.maxSourceImagePixels,
     decodeAtLayoutSize: decodeAtLayoutSize ?? this.decodeAtLayoutSize,
   );
 
@@ -413,6 +434,7 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
     provider,
     maxDimension: maxDecodedImageDimension,
     maxPixels: maxDecodedImagePixels,
+    maxSourcePixels: maxSourceImagePixels,
     layoutSized: decodeAtLayoutSize,
   );
 
@@ -429,6 +451,7 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
         other.maxRemoteImageBytes == maxRemoteImageBytes &&
         other.maxDecodedImageDimension == maxDecodedImageDimension &&
         other.maxDecodedImagePixels == maxDecodedImagePixels &&
+        other.maxSourceImagePixels == maxSourceImagePixels &&
         other.decodeAtLayoutSize == decodeAtLayoutSize &&
         _sameAttachments(other.inlineAttachments, inlineAttachments);
   }
@@ -444,6 +467,7 @@ class DefaultHtmlImageResolver extends HtmlImageResolver {
     maxRemoteImageBytes,
     maxDecodedImageDimension,
     maxDecodedImagePixels,
+    maxSourceImagePixels,
     decodeAtLayoutSize,
     Object.hashAllUnordered(
       inlineAttachments.entries.map((e) => Object.hash(e.key, e.value.length)),
@@ -530,6 +554,7 @@ final class _ConsentingSubclassResolver extends DefaultHtmlImageResolver {
         maxRemoteImageBytes: inner.maxRemoteImageBytes,
         maxDecodedImageDimension: inner.maxDecodedImageDimension,
         maxDecodedImagePixels: inner.maxDecodedImagePixels,
+        maxSourceImagePixels: inner.maxSourceImagePixels,
         decodeAtLayoutSize: inner.decodeAtLayoutSize,
       );
 

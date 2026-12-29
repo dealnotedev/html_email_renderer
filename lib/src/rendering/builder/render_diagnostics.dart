@@ -70,10 +70,12 @@ final class RenderDiagnostics {
   }
 
   /// The report of this build, laid out at [contentSize] and
-  /// [layoutWidth], with the view's current [images].
+  /// [layoutWidth], with the [wideContent] of that layout and the view's
+  /// current [images].
   HtmlRenderReport report({
     Size? contentSize,
     double? layoutWidth,
+    List<HtmlWideContent> wideContent = const [],
     HtmlImageReport? images,
   }) {
     final rendered = outcome == HtmlRenderOutcome.rendered;
@@ -83,6 +85,7 @@ final class RenderDiagnostics {
       layoutWidth: rendered ? layoutWidth : null,
       fitScale: rendered ? fitScale : 1,
       naturalWidth: rendered ? naturalWidth : null,
+      wideContent: rendered ? wideContent : const [],
       limitsApplied: Set.unmodifiable(limits),
       limitException: limitException,
       error: error,
@@ -105,12 +108,16 @@ final class RenderDiagnostics {
 /// Internal to the package.
 @internal
 final class RenderReportRecorder {
-  /// A recorder that hands each report to [deliver]. [images] reads the
-  /// view's current image report when a report is made.
-  RenderReportRecorder(this.deliver, {this.images});
+  /// A recorder that hands each report to [deliver]. [wideContent] and
+  /// [images] read the laid-out message and the view's current image report
+  /// when a report is made.
+  RenderReportRecorder(this.deliver, {this.wideContent, this.images});
 
   /// Delivers a report (the view calls the host's current callback).
   final void Function(HtmlRenderReport report) deliver;
+
+  /// The content that does not fit (`HtmlRenderReport.wideContent`).
+  final List<HtmlWideContent> Function()? wideContent;
 
   /// The view's current image report (`HtmlRenderReport.images`).
   final HtmlImageReport Function()? images;
@@ -191,6 +198,7 @@ final class RenderReportRecorder {
       final report = build.report(
         contentSize: _size,
         layoutWidth: _width,
+        wideContent: _size == null ? const [] : wideContent?.call() ?? const [],
         images: images?.call(),
       );
       if (!_force && report == _last) return;

@@ -54,10 +54,21 @@ List<InlineResult> trimWhitespace(List<InlineResult> spans) {
   return spans.sublist(start, end);
 }
 
-// Collapsible white space at the start or end of a line's text.
+// Collapsible white space at the start of a line's text.
 final RegExp _leadingCollapsible = RegExp(r'^[ \t\n\r\f\v]+');
-final RegExp _trailingCollapsible = RegExp(r'[ \t\n\r\f\v]+$');
 final RegExp _leadingSpaces = RegExp(r'^[ \t\r\f\v]+');
+
+/// [text] without the collapsible white space at its end. (A search for
+/// `[ \n]+$` would start again at every character of a run elsewhere.)
+String _withoutTrailingSpace(String text) {
+  var end = text.length;
+  while (end > 0) {
+    final char = text.codeUnitAt(end - 1);
+    if (char != 0x20 && (char < 0x09 || char > 0x0d)) break;
+    end--;
+  }
+  return text.substring(0, end);
+}
 
 /// HTML collapses an ASCII space even when the two source runs are separated
 /// by a style/link boundary. Preserve span metadata and non-breaking spaces.
@@ -112,12 +123,12 @@ InlineSpan trimSpanWhitespace(
   // explicit BR and must create an empty first line when it precedes text.
   if (start && text == '\n') return span;
   if (text != null && text.isNotEmpty) {
-    final trimmed = text.replaceFirst(
-      start
-          ? (preserveNewlines ? _leadingSpaces : _leadingCollapsible)
-          : _trailingCollapsible,
-      '',
-    );
+    final trimmed = start
+        ? text.replaceFirst(
+            preserveNewlines ? _leadingSpaces : _leadingCollapsible,
+            '',
+          )
+        : _withoutTrailingSpace(text);
     if (trimmed == text) return span;
     return copyTextSpan(span, text: trimmed);
   }

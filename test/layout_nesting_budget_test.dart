@@ -40,16 +40,21 @@ String _nestedFlexRows(int depth) {
   return html;
 }
 
-Widget _host(String html, HtmlRenderConfig config) => MaterialApp(
-  home: Scaffold(
-    body: SingleChildScrollView(
-      child: SizedBox(
-        width: 800,
-        child: HtmlEmailView(html: html, config: config),
+const _gradientText =
+    'background:linear-gradient(red,blue);-webkit-background-clip:text;'
+    'color:transparent';
+
+Widget _host(String html, HtmlRenderConfig config, {double width = 800}) =>
+    MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: SizedBox(
+            width: width,
+            child: HtmlEmailView(html: html, config: config),
+          ),
+        ),
       ),
-    ),
-  ),
-);
+    );
 
 Rect _rect(WidgetTester tester, String text) => tester.getRect(
   find.textContaining(RegExp('^$text\$'), findRichText: true).first,
@@ -159,6 +164,38 @@ void main() {
     );
   });
 
+  testWidgets('grids deeper than the budget stack their items', (tester) async {
+    var html = 'Leaf';
+    for (var i = 3; i >= 0; i--) {
+      html =
+          '<div style="display:grid;grid-template-columns:1fr 3fr">'
+          '<div>A$i</div><div>$html</div></div>';
+    }
+    await tester.pumpWidget(
+      _host(
+        html,
+        const HtmlRenderConfig(
+          selection: HtmlSelectionConfig(enabled: false),
+          maxLayoutNesting: 2,
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(_rect(tester, 'A1').top, closeTo(_rect(tester, 'A0').top, 1));
+    expect(
+      _rect(tester, 'A1').left,
+      greaterThanOrEqualTo(_rect(tester, 'A0').right),
+    );
+    expect(
+      _rect(tester, 'A3').top,
+      greaterThanOrEqualTo(_rect(tester, 'A2').bottom),
+    );
+    expect(
+      _rect(tester, 'Leaf').top,
+      greaterThanOrEqualTo(_rect(tester, 'A3').bottom),
+    );
+  });
+
   testWidgets('mixed containers share one budget', (tester) async {
     // table > display:table > flex > table: the fourth container is past a
     // budget of three, whichever kind it is.
@@ -207,4 +244,66 @@ void main() {
     expect(find.textContaining('Leaf', findRichText: true), findsOneWidget);
     expect(stopwatch.elapsed, lessThan(perfBudget(const Duration(seconds: 5))));
   }, tags: [perfTag]);
+
+  // Boxes that ask their content for its dry layout do so with Flutter's
+  // caches off in debug builds, and once more at every level.
+  for (final (name, depth, levels) in const [
+    (
+      'gradient text in inline flex boxes',
+      11,
+      [
+        ('<div style="display:inline-flex"><div>a</div><div>', '</div></div>'),
+        ('<span style="$_gradientText;display:inline-block">b', '</span>'),
+      ],
+    ),
+    (
+      'boxes at the top of their line in tables',
+      10,
+      [
+        ('<table><tr><td>a</td><td>', '</td></tr></table>'),
+        (
+          '<div style="display:inline-block;width:300px;vertical-align:top">',
+          '</div> b',
+        ),
+      ],
+    ),
+    (
+      'gradient text in tables too wide for the view',
+      22,
+      [
+        ('<div style="max-width:300px">', '</div>'),
+        ('<table><tr><td>a', '</td></tr></table>'),
+        ('<span style="$_gradientText;display:inline-block">b', '</span>'),
+        (
+          '<table style="min-width:500px"><tr><td>c</td><td>',
+          '</td></tr></table>',
+        ),
+      ],
+    ),
+  ]) {
+    testWidgets('$name lay out in bounded time', (tester) async {
+      var html = 'Leaf https://example.com/${'path' * 20}';
+      for (var i = depth - 1; i >= 0; i--) {
+        final (open, close) = levels[i % levels.length];
+        html = '$open$html$close';
+      }
+      final stopwatch = Stopwatch()..start();
+      await tester.pumpWidget(
+        _host(
+          html,
+          const HtmlRenderConfig(
+            selection: HtmlSelectionConfig(enabled: false),
+          ),
+          width: 320,
+        ),
+      );
+      stopwatch.stop();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Leaf', findRichText: true), findsOneWidget);
+      expect(
+        stopwatch.elapsed,
+        lessThan(perfBudget(const Duration(seconds: 3))),
+      );
+    }, tags: [perfTag]);
+  }
 }

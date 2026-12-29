@@ -155,6 +155,23 @@ void main() {
           'vertical-align:top">Side</div></div><div>Footer</div>',
       0.0,
     ),
+    (
+      'display:grid row',
+      (String img) =>
+          '<div style="display:grid;grid-template-columns:60% 40%">'
+          '<div>$img</div><div style="background:#eee">Side</div>'
+          '<div>Footer</div><div>End</div></div>',
+      0.0,
+    ),
+    (
+      'nested display:grid row',
+      (String img) =>
+          '<div style="display:grid;grid-template-columns:1fr 1fr;'
+          'row-gap:2px"><div style="display:grid;'
+          'grid-template-columns:240px 1fr;width:300px"><div>$img</div>'
+          '<div>Inner</div></div><div>Side</div><div>Footer</div></div>',
+      2.0,
+    ),
   ]) {
     testWidgets('$name shrinks to an image decoded after the first frame', (
       tester,

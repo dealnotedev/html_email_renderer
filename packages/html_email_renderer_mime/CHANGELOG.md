@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Pass the message subject to quote folding in both view helpers, so an
+  Outlook forward stays visible and a reply folds its history.
+- Add `analysisOptions()` for an analysis that agrees with the view.
+- Add `maxSourceImagePixels` to `imageResolver()`.
+
 ## 0.1.0
 
 - Parse bounded MIME messages from bytes, streams or Flutter's `compute`.

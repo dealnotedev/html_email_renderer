@@ -37,6 +37,66 @@ const _px = CssLengthUnit.px;
 const _percent = CssLengthUnit.percent;
 
 void main() {
+  group('-webkit-text-fill-color', () {
+    const red = Color(0xffff0000);
+    const blue = Color(0xff0000ff);
+    const green = Color(0xff008000);
+    Color? drawn(String css, {String parent = ''}) =>
+        _style(css, parent: parent).toTextStyle().color;
+
+    test('fills the text instead of color', () {
+      expect(drawn('color:blue;-webkit-text-fill-color:red'), red);
+      expect(drawn('-webkit-text-fill-color:red;color:blue'), red);
+      expect(_style('color:blue;-webkit-text-fill-color:red').color, blue);
+      // An invalid value keeps the earlier one.
+      expect(
+        drawn('-webkit-text-fill-color:red;-webkit-text-fill-color:auto'),
+        red,
+      );
+    });
+
+    test('is inherited, over the color of the descendant', () {
+      const parent = '-webkit-text-fill-color:red;color:blue';
+      expect(drawn('', parent: parent), red);
+      expect(drawn('color:green', parent: parent), red);
+      expect(drawn('-webkit-text-fill-color:inherit', parent: parent), red);
+    });
+
+    test('currentcolor and initial follow color again', () {
+      const parent = '-webkit-text-fill-color:red;color:blue';
+      for (final value in ['currentcolor', 'initial']) {
+        expect(
+          drawn('color:green;-webkit-text-fill-color:$value', parent: parent),
+          green,
+          reason: value,
+        );
+      }
+      // `currentcolor` is inherited as the keyword.
+      final child = _target(
+        '<div style="-webkit-text-fill-color:currentcolor;color:blue">'
+        '<div id="t" style="color:green">x</div></div>',
+      );
+      expect(child.toTextStyle().color, green);
+    });
+
+    test('colours the text decoration, not the border', () {
+      // Chrome: a red underline, a blue border.
+      final style = _style(
+        'color:blue;-webkit-text-fill-color:red;'
+        'text-decoration:underline;border:3px solid',
+      );
+      expect(style.toTextStyle().decorationColor, red);
+      expect(style.borders!.top!.color, blue);
+      expect(
+        _style(
+          'color:blue;-webkit-text-fill-color:red;'
+          'text-decoration:underline green',
+        ).toTextStyle().decorationColor,
+        green,
+      );
+    });
+  });
+
   group('background layers', () {
     test('the shorthand sets every layer list', () {
       // Chrome: the colour is a third layer of its own:
@@ -170,6 +230,45 @@ void main() {
       final one = _style('background:url(a.png) content-box').backgroundLayers!;
       expect(one.origins, [CssBackgroundBox.contentBox]);
       expect(one.clips, [CssBackgroundBox.contentBox]);
+    });
+
+    test('-webkit-background-clip is an alias of background-clip', () {
+      List<CssBackgroundBox>? clips(String css) =>
+          _style(css).backgroundLayers?.clips;
+      expect(clips('-webkit-background-clip:text'), [CssBackgroundBox.text]);
+      // Chrome: the last of the two names wins, and only `*-box` keywords
+      // and `text` are values of either (`padding` is dropped).
+      expect(clips('-webkit-background-clip:text;background-clip:border-box'), [
+        CssBackgroundBox.borderBox,
+      ]);
+      expect(clips('background-clip:border-box;-webkit-background-clip:text'), [
+        CssBackgroundBox.text,
+      ]);
+      expect(
+        clips(
+          '-webkit-background-clip:text;-webkit-background-clip:padding;'
+          'background-clip:bogus',
+        ),
+        [CssBackgroundBox.text],
+      );
+      // The shorthand resets it; `background: <gradient> text` sets it.
+      expect(
+        clips(
+          '-webkit-background-clip:text;'
+          'background:linear-gradient(red,blue)',
+        ),
+        [CssBackgroundBox.borderBox],
+      );
+      expect(clips('background:linear-gradient(red,blue) text'), [
+        CssBackgroundBox.text,
+      ]);
+    });
+
+    test('a gradient clipped to the text gives the box no colour', () {
+      final style = _style(
+        'background:linear-gradient(red,blue);-webkit-background-clip:text',
+      );
+      expect(style.backgroundColor, isNull);
     });
 
     test('positions with keywords and offsets per layer', () {

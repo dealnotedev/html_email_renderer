@@ -10,6 +10,8 @@ import '../../config/html_render_config.dart';
 import '../../css/css_background_values.dart' show CssBoxShadow;
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
+import '../../css/text_background.dart';
+import '../css_background.dart';
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../handlers/handler_utils.dart';
@@ -19,6 +21,7 @@ import '../link_gestures.dart';
 import '../text_wrapping.dart';
 import '../../css/css_values.dart';
 import '../layout/inline_box_fragments.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/inline_typography.dart';
 import '../layout/intrinsic_sizing.dart';
 import '../layout/inline_vertical_align.dart';
@@ -796,9 +799,10 @@ class InlineFlow {
   };
 
   /// Whether the box of an inline element with [style] can be drawn behind
-  /// the fragments of its text: a background colour, borders, fixed
-  /// padding and margins and opacity can; a background image, a clipping
-  /// overflow and percentage edges need an atomic box.
+  /// the fragments of its text: a background colour, gradients clipped to
+  /// the text, borders, fixed padding and margins and opacity can; another
+  /// background image, a clipping overflow and percentage edges need an
+  /// atomic box.
   static bool _drawsAsFragments(HtmlStyle style) {
     bool percent(CssEdges? edges) {
       bool side(CssLength? length) =>
@@ -812,7 +816,10 @@ class InlineFlow {
               side(edges.bottom));
     }
 
-    return style.backgroundImage == null &&
+    final throughText = CssTextBackground.of(style);
+    return (throughText == null
+            ? style.backgroundImage == null
+            : !throughText.hasImage && CssTextBackground.clipsWhole(style)) &&
         style.overflowHidden != true &&
         !percent(style.padding) &&
         !percent(style.margin);
@@ -874,11 +881,23 @@ class InlineFlow {
       _ => BorderRadius.zero,
     };
     final opacity = (style.opacity ?? 1).clamp(0.0, 1.0);
-    final background = hidden ? null : style.backgroundColor;
+    final throughText = hidden ? null : CssTextBackground.of(style);
+    final background = hidden || throughText != null
+        ? null
+        : style.backgroundColor;
     CssBorderStyle styleOf(CssBorderSide? side) =>
         side?.style ?? CssBorderStyle.solid;
     final box = InlineBoxStyle(
       color: background?.withValues(alpha: background.a * opacity),
+      textBackground: throughText == null
+          ? null
+          : InlineTextBackground(
+              color: throughText.color,
+              // Gradients only: an image needs an atomic box.
+              layers: cssPaintLayers(style, resolveUrl: (_) => null),
+              padding: padding,
+              opacity: opacity,
+            ),
       top: side(borders?.top),
       bottom: side(borders?.bottom),
       left: left,
@@ -977,9 +996,7 @@ class InlineFlow {
   /// therefore sits 3.5px below its baseline-aligned position where Chrome
   /// puts it 2.4px below (Ahem), and a 12px middle-aligned span is raised
   /// 0.5px where Chrome raises it 1.6px.
-  TextScaler get _textScaler =>
-      MediaQuery.maybeTextScalerOf(session.buildContext) ??
-      TextScaler.noScaling;
+  TextScaler get _textScaler => session.textScaler;
 
   double? _parentTextShift(HtmlStyle style, dom.Element element) {
     final value = style.verticalAlign;
@@ -1142,11 +1159,13 @@ class InlineFlow {
     double shift = 0,
     String? label,
   }) {
-    final child = CssInlineBlockBaseline(
-      shift: shift,
-      dryDescent: _dryDescent(style),
-      textFragment: true,
-      child: content,
+    final child = SelfScaledInlineBox(
+      child: CssInlineBlockBaseline(
+        shift: shift,
+        dryDescent: _dryDescent(style),
+        textFragment: true,
+        child: content,
+      ),
     );
     return label == null
         ? WidgetSpan(
@@ -1364,74 +1383,47 @@ class InlineFlow {
     final w = ctx.style.width;
     final mw = ctx.style.maxWidth;
     final hasBlock = results.any((result) => result is! InlineResult);
+    final percentMaxWidth = mw != null && mw.unit == CssLengthUnit.percent;
     final shrinkBlockChildren =
-        hasBlock && (w == null || w.isAuto) && mw == null;
+        hasBlock && (w == null || w.isAuto) && (mw == null || percentMaxWidth);
     final content = shrinkBlockChildren
-        ? IntrinsicWidth(child: blocks.flow(results, ctx.style))
+        ? CssShrinkToFit(child: blocks.flow(results, ctx.style))
         : blocks.flow(results, ctx.style);
     // A percent-width inline-block is a column (MJML `mj-column-per-N`): the
     // flow step rows a run of them side by side, or stacks them when they
     // don't fit (each 100% on a narrow layout). The effective column width
     // is min(width, max-width) — MJML sets width:100% but caps it with
-    // max-width:50% to get a half-width column.
-    double? pct;
+    // max-width:50% to get a half-width column. A `max-width` alone makes no
+    // column: it only caps the box, which keeps its own width in the line.
     final percentWidth =
         w != null && !w.isAuto && w.unit == CssLengthUnit.percent;
     // A hybrid ("spongy") column: `width:100%; max-width:300px`. Its box is
     // min(the percentage of the line, max-width), and like any inline-block
     // it shares a line with its siblings while they fit: two 300px columns
-    // sit side by side in a 640px line and stack in a 390px one.
+    // sit side by side in a 640px line and stack in a 390px one. So does a
+    // box with a `min-width`, which may be wider than its percentage.
+    final minWidth = ctx.style.minWidth;
     if (percentWidth &&
-        mw != null &&
-        !mw.isAuto &&
-        !mw.isCalc &&
-        mw.unit != CssLengthUnit.percent) {
-      return [
-        _inlineBlock(
-          boxes.decorateBox(
-            content,
-            ctx.style,
-            inline: true,
-            percentagePlaceholder: true,
-          ),
-          element,
-          ctx.style,
-        ),
-      ];
+        (minWidth != null && !minWidth.hasPercentage && minWidth.value > 0 ||
+            mw != null && !mw.isAuto && !mw.isCalc && !percentMaxWidth)) {
+      return [percentInlineBlockOf(content, element, ctx.style)];
     }
-    if (percentWidth) pct = w.value;
-    if (mw != null && mw.unit == CssLengthUnit.percent) {
-      pct = pct == null ? mw.value : (mw.value < pct ? mw.value : pct);
-    }
-    if (pct != null) {
+    if (percentWidth) {
+      final pct = _cappedPercentWidth(ctx.style);
       // The column row already allots the percentage. Resolving the
       // box's own percentage again inside that share made a desktop MJML
       // `width:33%` column a third of a third.
-      final columnStyle = percentWidth
-          ? ctx.style.merge(
-              const HtmlStyle(width: CssLength(100, CssLengthUnit.percent)),
-            )
-          : ctx.style;
+      final columnStyle = ctx.style.merge(
+        const HtmlStyle(width: CssLength(100, CssLengthUnit.percent)),
+      );
       final column = boxes.decorate(content, columnStyle, inline: true);
-      if (percentWidth && pct >= 0) {
-        final width = pct == 0
-            ? CssLength.zero
-            : CssLength(pct, CssLengthUnit.percent);
+      if (pct >= 0) {
         return [
           PercentInlineBlockResult(
             column,
             pct,
             verticalAlign: ctx.style.verticalAlign,
-            () => _inlineBlock(
-              boxes.decorateBox(
-                content,
-                ctx.style.merge(HtmlStyle(width: width)),
-                inline: true,
-                percentagePlaceholder: true,
-              ),
-              element,
-              ctx.style,
-            ),
+            () => percentInlineBlockOf(content, element, ctx.style),
           ),
         ];
       }
@@ -1448,13 +1440,53 @@ class InlineFlow {
     ];
   }
 
+  /// The percentage `width` of [style], capped by a percentage `max-width`.
+  static double _cappedPercentWidth(HtmlStyle style) {
+    final width = style.width!.value;
+    final cap = style.maxWidth;
+    return cap != null && cap.unit == CssLengthUnit.percent && cap.value < width
+        ? cap.value
+        : width;
+  }
+
+  /// The inline-block [element], whose [style] has a percentage width,
+  /// around its built [content]: a box of that share of the line, in the
+  /// line like any inline-block. [wrapBox] wraps the decorated box (a link
+  /// target).
+  InlineBlockResult percentInlineBlockOf(
+    Widget content,
+    dom.Element element,
+    HtmlStyle style, {
+    Widget Function(Widget box)? wrapBox,
+  }) {
+    final pct = _cappedPercentWidth(style);
+    final box = session.boxes.decorateBox(
+      content,
+      pct == style.width!.value && pct != 0
+          ? style
+          : style.merge(
+              HtmlStyle(
+                width: pct == 0
+                    ? CssLength.zero
+                    : CssLength(pct, CssLengthUnit.percent),
+              ),
+            ),
+      inline: true,
+      percentagePlaceholder: true,
+    );
+    return _inlineBlock(wrapBox == null ? box : wrapBox(box), element, style);
+  }
+
   /// [box], the decorated box of [element] with [style], as an atomic
-  /// inline box placed by its `vertical-align` (an inline flex container).
+  /// inline box placed by its `vertical-align` (an inline flex container, a
+  /// link's button). A [picture] holds only an image and grows with it (see
+  /// [alignedInlineBox]).
   InlineBlockResult inlineBlockOf(
     Widget box,
     dom.Element element,
-    HtmlStyle style,
-  ) => _inlineBlock(box, element, style);
+    HtmlStyle style, {
+    bool picture = false,
+  }) => _inlineBlock(box, element, style, picture: picture);
 
   /// [box], the box of [element] with [style], as an atomic inline box
   /// placed by its `vertical-align` (the CSS default `baseline` puts the
@@ -1467,6 +1499,7 @@ class InlineFlow {
     dom.Element element,
     HtmlStyle style, {
     double? textShift,
+    bool picture = false,
   }) {
     final verticalAlign = style.verticalAlign;
     if (textShift != null) {
@@ -1487,11 +1520,12 @@ class InlineFlow {
                   style,
                   parentFontSize: session.resolver.parentFontSizeOf(element),
                   rootFontSize: session.rootStyle.resolvedFontSize,
-                  textScaler: _textScaler,
+                  textScaler: picture ? TextScaler.noScaling : _textScaler,
                 ) ??
                 0,
       clipsOverflow: clipsInlineOverflow(style),
       dryDescent: _dryDescent(style),
+      picture: picture,
     );
   }
 
@@ -1615,6 +1649,7 @@ class InlineFlow {
         hasMargin ||
         hasBorder ||
         style.backgroundImage != null ||
+        CssTextBackground.of(style) != null ||
         (style.boxShadows?.isNotEmpty ?? false) ||
         (style.outline?.isVisible ?? false) ||
         ((style.backgroundColor != null || hasBorder) && hasRadius) ||
@@ -1687,6 +1722,7 @@ class InlineBlockResult extends InlineResult {
     double shift = 0,
     bool clipsOverflow = false,
     double? dryDescent,
+    bool picture = false,
   }) : super(
          alignedInlineBox(
            box,
@@ -1694,6 +1730,7 @@ class InlineBlockResult extends InlineResult {
            shift: shift,
            clipsOverflow: clipsOverflow,
            dryDescent: dryDescent,
+           picture: picture,
          ),
        );
 

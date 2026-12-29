@@ -107,6 +107,38 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a layout grid exposes no table structure and reads item by '
+      'item', (tester) async {
+    final semantics = tester.ensureSemantics();
+    for (final direction in ['ltr', 'rtl']) {
+      await tester.pumpWidget(
+        _host(
+          '<div dir="$direction" style="display:grid;'
+          'grid-template-columns:1fr 1fr"><div><p>First one</p>'
+          '<p>First two</p><p>First three</p></div><div><p>Second one</p>'
+          '<p>Second two</p></div><h2>Third</h2>Fourth</div>',
+        ),
+      );
+      for (final role in [
+        SemanticsRole.table,
+        SemanticsRole.row,
+        SemanticsRole.cell,
+      ]) {
+        expect(_withRole(role), isEmpty, reason: '$role, $direction');
+      }
+      expect(_reading(tester), [
+        'First one',
+        'First two',
+        'First three',
+        'Second one',
+        'Second two',
+        'Third',
+        'Fourth',
+      ], reason: direction);
+    }
+    semantics.dispose();
+  });
+
   testWidgets('a data table exposes rows, cells and column headers', (
     tester,
   ) async {

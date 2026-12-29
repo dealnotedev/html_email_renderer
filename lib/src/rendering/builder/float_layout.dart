@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
@@ -18,6 +19,7 @@ import '../layout/inline_box_fragments.dart' show InlineBoxDecorations;
 import '../layout/intrinsic_sizing.dart';
 import '../layout/paragraph_min_width.dart';
 import '../layout/percent_boxes.dart' show PercentMathSides;
+import '../layout/positioned_box.dart' show CssRelativePosition;
 import '../layout/shifted_text.dart' show ShiftedTextOverlay;
 import '../layout/vertical_align_box.dart';
 import '../text_wrapping.dart' show CopyAsTextSpan, SoftBreakSelection;
@@ -101,15 +103,30 @@ class FloatLayout {
   void notePositioned() => _floatsSeen = true;
 
   /// Notes the floats among [results] (built before the flow that places
-  /// them runs).
-  void noteFloats(List<HtmlBuildResult> results) {
-    if (_floatsSeen) return;
+  /// them runs), in the flow of [container] when it is known.
+  void noteFloats(List<HtmlBuildResult> results, [dom.Element? container]) {
+    if (_floatsSeen && container == null) return;
     for (final result in results) {
       if (result is FloatResult ||
           (result is ColumnResult && result.float != null)) {
         _floatsSeen = true;
+        if (container != null) _containers.add(container);
         return;
       }
+    }
+  }
+
+  final _containers = HashSet<dom.Element>.identity();
+
+  /// Whether a float built so far is in the formatting context of the
+  /// content of [element]: placed in it or in a block of it.
+  bool holdsFloats(dom.Element? element) => _containers.contains(element);
+
+  /// Notes that [element] shares its formatting context with its parent,
+  /// which then holds its floats too.
+  void shareFloats(dom.Element element) {
+    if (element.parent case final parent? when holdsFloats(element)) {
+      _containers.add(parent);
     }
   }
 
@@ -400,13 +417,21 @@ class FloatLayout {
   /// wrapping around the floats beside it; unchanged when its text cannot
   /// be split (tab stops, a first-line or hanging `text-indent` that moves
   /// the lines, blank lines).
-  static Widget wrappingParagraph(Widget paragraph) {
+  ///
+  /// With [scroller] a line that does not fit the flow scrolls on its own:
+  /// the paragraph while no float is beside it, and a run of lines that do
+  /// not wrap. Lines that wrap would break at other words in a scroller than
+  /// the runs were measured with.
+  static Widget wrappingParagraph(
+    Widget paragraph, {
+    Widget Function(Widget lines)? scroller,
+  }) {
     // The one-line label of a paragraph with boxes of text stays around
     // its runs of lines.
     if (paragraph is Semantics &&
         paragraph.excludeSemantics &&
         paragraph.child != null) {
-      final wrapped = wrappingParagraph(paragraph.child!);
+      final wrapped = wrappingParagraph(paragraph.child!, scroller: scroller);
       return identical(wrapped, paragraph.child)
           ? paragraph
           : Semantics.fromProperties(
@@ -420,6 +445,8 @@ class FloatLayout {
     var inlineBoxes = false;
     var lineRelative = false;
     var shifted = false;
+    // Each run of lines that do not wrap is as wide as its longest line.
+    final unwrapped = node is ParagraphMinWidth && !node.wraps ? node : null;
     if (node is ParagraphMinWidth) node = node.child;
     if (node is SoftBreakSelection) {
       softBreaks = true;
@@ -449,32 +476,58 @@ class FloatLayout {
       node = node.child;
     }
     if (node is HtmlParagraphSemantics) node = node.child;
-    if (node is! Text) return paragraph;
+    if (node is! Text) {
+      return scroller == null
+          ? paragraph
+          : FloatAvoider(child: scroller(paragraph));
+    }
+    final linesScroller = scroller == null || unwrapped == null
+        ? null
+        : _scrollerOfLines(scroller, unwrapped.preformatted);
     return FloatWrapText(
-      paragraph: paragraph,
+      paragraph: scroller?.call(paragraph) ?? paragraph,
       text: node,
       trimsFinalBreak: finalBreak,
       wrapSegment:
-          softBreaks || inlineBoxes || lineRelative || shifted || finalBreak
+          softBreaks ||
+              inlineBoxes ||
+              lineRelative ||
+              shifted ||
+              finalBreak ||
+              linesScroller != null
           ? _segmentWrapper(
               softBreaks: softBreaks,
               inlineBoxes: inlineBoxes,
               lineRelative: lineRelative,
               shifted: shifted,
               finalBreak: finalBreak,
+              scroller: linesScroller,
             )
           : null,
     );
   }
 
+  static Widget Function(Widget lines) _scrollerOfLines(
+    Widget Function(Widget lines) scroller,
+    bool preformatted,
+  ) =>
+      (lines) => scroller(
+        ParagraphMinWidth(
+          wraps: false,
+          preformatted: preformatted,
+          child: lines,
+        ),
+      );
+
   /// Wraps a run of a paragraph's lines in the helpers the paragraph had,
-  /// in the same order. Static, so the closure captures only the flags.
+  /// in the same order. Static, so the closure captures only these.
   static Widget Function(Widget segment) _segmentWrapper({
     required bool softBreaks,
     required bool inlineBoxes,
     required bool lineRelative,
     required bool shifted,
     required bool finalBreak,
+    Widget Function(Widget lines)? scroller,
   }) => (segment) {
     var wrapped = shifted ? ShiftedTextOverlay(child: segment) : segment;
     // Only the run that holds the final break ends with one.
@@ -482,7 +535,7 @@ class FloatLayout {
     if (lineRelative) wrapped = CssLineRelativeBoxes(child: wrapped);
     if (inlineBoxes) wrapped = InlineBoxDecorations(child: wrapped);
     if (softBreaks) wrapped = SoftBreakSelection(child: wrapped);
-    return wrapped;
+    return scroller?.call(wrapped) ?? wrapped;
   };
 
   /// Flows [results] top to bottom into a float flow, collapsing the
@@ -600,7 +653,16 @@ class FloatLayout {
       if (paragraph != null) {
         placeContent();
         if (queued.isNotEmpty) floated = true;
-        out.add(wrappingParagraph(paragraph));
+        // The line of a float met in text that wraps is found without a
+        // scroller around it.
+        out.add(
+          wrappingParagraph(
+            paragraph,
+            scroller: queued.isEmpty || containerStyle.preventsWrapping
+                ? paragraphs.scroller
+                : null,
+          ),
+        );
         for (final float in queued) {
           out.add(floatItem(float, anchored: true));
         }
@@ -668,7 +730,11 @@ class FloatLayout {
     }
     flushInline();
     flushColumns();
-    return _FloatFlowedContent(out.children, margins);
+    return _FloatFlowedContent(
+      out.children,
+      margins,
+      hasFloats: _containers.isNotEmpty,
+    );
   }
 }
 
@@ -697,7 +763,11 @@ bool _endsWithForcedBreak(List<InlineResult> buffer) {
 
 /// A run of flowed content laid out as a [FloatFlow].
 class _FloatFlowedContent extends FlowedContent {
-  _FloatFlowedContent(super.children, super.margins);
+  _FloatFlowedContent(super.children, super.margins, {required this.hasFloats});
+
+  /// Whether the message has floats so far, rather than positioned boxes
+  /// only.
+  final bool hasFloats;
 
   @override
   Widget widget({required bool top, required bool bottom}) {
@@ -710,7 +780,12 @@ class _FloatFlowedContent extends FlowedContent {
       before = top ? margins.leading : HtmlCollapsedMargin.zero;
       after = bottom ? margins.trailing : HtmlCollapsedMargin.zero;
     }
-    return floatFlowOf(children, before: before, after: after);
+    return floatFlowOf(
+      children,
+      before: before,
+      after: after,
+      hasFloats: hasFloats,
+    );
   }
 }
 
@@ -721,10 +796,15 @@ class _FloatFlowedContent extends FlowedContent {
 /// margin and its floats (and the floats its blocks carry), and floats
 /// before the first block sit above that block's margin. A negative margin
 /// at an edge moves the content over it.
+///
+/// One block takes part in the flow around it by itself. A positioned one
+/// that may lie beside floats ([hasFloats]) needs a flow of its own: the box
+/// around it is painted under them and the positioned one over them.
 Widget floatFlowOf(
   List<Widget> children, {
   HtmlCollapsedMargin before = HtmlCollapsedMargin.zero,
   HtmlCollapsedMargin after = HtmlCollapsedMargin.zero,
+  bool hasFloats = false,
 }) {
   Widget? spacer(HtmlCollapsedMargin margin) {
     if (margin.isZero) return null;
@@ -740,9 +820,27 @@ Widget floatFlowOf(
   }
   if (spacer(after) case final trailing?) items.add(trailing);
   if (items.isEmpty) return const SizedBox.shrink();
-  // One block takes part in the flow around it by itself.
-  if (items.length == 1 && items.single is! FloatFlowItem) return items.single;
+  if (items.length == 1 &&
+      items.single is! FloatFlowItem &&
+      !(hasFloats && _isPositioned(items.single))) {
+    return items.single;
+  }
   return FloatFlow.column(children: items);
+}
+
+/// Whether [child] is a relatively positioned box under the wrappers of a
+/// block.
+bool _isPositioned(Widget child) {
+  Widget? node = child;
+  for (var depth = 0; node != null && depth < 6; depth++) {
+    if (node is CssRelativePosition) return true;
+    node = switch (node) {
+      Semantics(:final child) => child,
+      SingleChildRenderObjectWidget(:final child) => child,
+      _ => null,
+    };
+  }
+  return false;
 }
 
 /// The widgets of one block's flow and its runs of columns.
@@ -771,15 +869,16 @@ class FlowFloats {
   /// Queues a column of the current column run.
   void addColumn(ColumnResult column) => _columns.add(column);
 
-  // Share of a short column run's free space placed before it.
+  // Share of a short column run's free space placed before its first column,
+  // the rightmost one in a right-to-left row.
   static double _leadingSpace(HtmlStyle style) {
     final rtl = style.textDirection == TextDirection.rtl;
     return switch (style.effectiveTextAlign) {
       TextAlign.center => 0.5,
-      TextAlign.right => 1,
-      TextAlign.left => 0,
-      TextAlign.end => rtl ? 0 : 1,
-      _ => rtl ? 1 : 0,
+      TextAlign.right => rtl ? 0 : 1,
+      TextAlign.left => rtl ? 1 : 0,
+      TextAlign.end => 1,
+      _ => 0,
     };
   }
 

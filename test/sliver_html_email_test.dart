@@ -205,6 +205,40 @@ void main() {
     expect(SliverHtmlEmail.debugPlanCount, plans + 1);
   });
 
+  testWidgets('a width at which the same fixed-width blocks fit reuses the '
+      'plan', (tester) async {
+    const block = '<p>First line</p><p>Second line</p>';
+    const wide = '<div style="width:600px">$block</div>';
+    const html =
+        '<div style="width:200px;padding:10px">$block</div><p>Text</p>$wide';
+    Future<int> plansAt(double width, String html) async {
+      final plans = SliverHtmlEmail.debugPlanCount;
+      await tester.pumpWidget(
+        _thread(SliverHtmlEmail(html: html), width: width),
+      );
+      return SliverHtmlEmail.debugPlanCount - plans;
+    }
+
+    await plansAt(400, html);
+    // The two lines of the small block, the text and the wide block, which
+    // scrolls as a whole.
+    expect(SliverHtmlEmail.debugLastPlanChunks, 4);
+    for (final width in [360.0, 220.0, 599.0]) {
+      expect(await plansAt(width, html), 0, reason: '$width');
+    }
+    expect(await plansAt(600, html), 1);
+    expect(SliverHtmlEmail.debugLastPlanChunks, 5);
+    expect(await plansAt(700, html), 0);
+    expect(await plansAt(599, html), 1);
+    expect(SliverHtmlEmail.debugLastPlanChunks, 4);
+    expect(await plansAt(219, html), 1);
+    expect(SliverHtmlEmail.debugLastPlanChunks, 3);
+
+    // A message that is such a block is one piece at both widths.
+    await plansAt(400, wide);
+    expect(await plansAt(360, wide), 0);
+  });
+
   testWidgets('the recognizers of evicted chunks are disposed', (tester) async {
     final controller = ScrollController();
     addTearDown(controller.dispose);

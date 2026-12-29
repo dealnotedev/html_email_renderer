@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../analysis/html_document_insets.dart';
+import '../rendering/layout/block_overflow_scroll.dart'
+    show RenderBlockScrollViewport;
 
 /// Supplies missing side gutters using laid-out text boxes, including the
 /// renderer's fit-to-width transform. Image-only content is left unchanged.
@@ -145,7 +147,14 @@ class RenderHtmlFallbackHorizontalPadding extends RenderShiftedBox {
           node is RenderOpacity && node.opacity == 0) {
         return;
       }
-      final fittedText = node is RenderFittedBox && _containsText(node);
+      // A block scroller is as wide as the space it has, not as the text
+      // that scrolls in it.
+      final scroller =
+          node is RenderBlockScrollViewport &&
+          node.overflows &&
+          _containsText(node);
+      final fittedText =
+          scroller || node is RenderFittedBox && _containsText(node);
       final translatedText =
           node is RenderFractionalTranslation && _containsText(node);
       if (node is RenderBox &&
@@ -193,11 +202,12 @@ class RenderHtmlFallbackHorizontalPadding extends RenderShiftedBox {
     Rect? bounds;
     if (insets.left == null || insets.right == null) {
       child.layout(constraints, parentUsesSize: true);
-      bounds = _textBounds(child);
+      // The transforms of the boxes in between depend on their sizes.
+      invokeLayoutCallback<BoxConstraints>((_) => bounds = _textBounds(child));
     }
-    final left = insets.left ?? bounds?.left;
-    final right =
-        insets.right ?? (bounds == null ? null : width - bounds.right);
+    final text = bounds;
+    final left = insets.left ?? text?.left;
+    final right = insets.right ?? (text == null ? null : width - text.right);
     return EdgeInsets.only(
       left: left != null && left <= _tolerance ? _gutter : 0,
       right: right != null && right <= _tolerance ? _gutter : 0,

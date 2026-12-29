@@ -114,6 +114,10 @@ class CssDeclarationExpander {
         return CssPropertyRegistry.isValidLonghand('box-shadow', value)
             ? {'box-shadow': value}
             : null;
+      case '-webkit-background-clip':
+        return CssPropertyRegistry.isValidLonghand('background-clip', value)
+            ? {'background-clip': value}
+            : null;
       case 'list-style':
         return _listStyle(source);
       case 'overflow':

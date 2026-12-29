@@ -9,6 +9,11 @@ class HtmlContrastFloor {
 
   final HtmlAccessibilityConfig config;
 
+  /// The contrast text reaches, [large] or not.
+  double target(bool large) => large
+      ? config.highContrastLargeTextContrast
+      : config.highContrastTextContrast;
+
   Color apply(
     Color color,
     Color background, {
@@ -24,9 +29,7 @@ class HtmlContrastFloor {
             1.2) {
       return color;
     }
-    final target = large
-        ? config.highContrastLargeTextContrast
-        : config.highContrastTextContrast;
+    final target = this.target(large);
     if (HtmlOklabColorTransform.contrast(
           Color.alphaBlend(color, background),
           background,

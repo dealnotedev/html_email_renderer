@@ -8,6 +8,8 @@ import 'package:html_email_renderer/src/images/svg_sanitizer.dart';
 import 'package:html_email_renderer/src/widget/html_image_placeholder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/perf.dart';
+
 /// Real sockets for the loopback server (the test binding answers every
 /// request with 400).
 class _RealHttp extends HttpOverrides {}
@@ -147,6 +149,118 @@ void main() {
       ).parse('<p>A<svg><rect/></svg>B</p>');
       expect(noData.root.querySelector('img'), isNull);
       expect(noData.root.querySelector('svg'), isNull);
+    });
+  });
+
+  group('addresses in styles', () {
+    test('escapes do not hide a url() or an @import', () {
+      // Chrome reads `u\\72l(` and `\\75rl(` as `url(`.
+      for (final svg in [
+        r'<rect fill="u\72l(https://t.example/a)"/>',
+        r'<rect filter="\75 rl(&quot;https://t.example/a&quot;)"/>',
+        r'<rect style="fill:u\72 l(https://t.example/a)"/>',
+        r'<rect style="fill:\55 RL( &apos;https://t.example/a&apos; )"/>',
+        r'<rect style="fill:url(\68ttps://t.example/a)"/>',
+        r'<style>@\69mport "https://t.example/a.css"; rect{fill:red}</style>',
+        r'<style>@IMPORT/**/"https://t.example/;a.css"; rect{fill:red}</style>',
+        r'<style>rect{fill:url/**/(#a);stroke:ur\6c(https://t.example/a)}'
+            r'</style>',
+        '<rect style="background:image-set(&quot;https://t.example/a&quot; '
+            '1x)"/>',
+        '<rect style="background:src(&quot;https://t.example/a&quot;)"/>',
+      ]) {
+        final markup = htmlSanitizeSvg('<svg>$svg</svg>')!.markup;
+        expect(markup, isNot(contains('t.example')), reason: svg);
+        expect(
+          markup.replaceAll(RegExp(r'\s'), '').toLowerCase(),
+          isNot(contains(RegExp(r'url\((?!#)'))),
+          reason: svg,
+        );
+      }
+      final sheet = htmlSanitizeSvg(
+        r'<svg><style>@\69mport "https://t.example/a.css"; rect{fill:red}'
+        r'</style></svg>',
+      )!.markup;
+      expect(sheet, contains('rect{fill:red}'));
+    });
+
+    test('references to the document stay as written', () {
+      for (final reference in [
+        'url(#g)',
+        'url( #g )',
+        "url('#g')",
+        r'url(\23 g)',
+        'URL(#g)',
+      ]) {
+        final markup = htmlSanitizeSvg(
+          '<svg><rect fill="$reference" style="stroke:$reference"/>'
+          '<style>rect{mask:$reference}</style></svg>',
+        )!.markup;
+        expect(markup, contains('fill="$reference"'));
+        expect(markup, contains('style="stroke:$reference"'));
+        expect(markup, contains('mask:$reference}'));
+      }
+    });
+
+    test('a broken or empty url() is no reference', () {
+      for (final (css, expected) in [
+        ('fill:url(', 'fill:none'),
+        ('fill:url()', 'fill:none'),
+        ('fill:url(https://t.example/a', 'fill:none'),
+        ('fill:url("https://t.example/a', 'fill:none'),
+        ('fill:url(#a url(https://t.example/a))', 'fill:none)'),
+        ('fill:url("#a" https://t.example/a)', 'fill:none'),
+        ('fill:url(#a;stroke:red', 'fill:url(#a;stroke:red'),
+        ('fill:red', 'fill:red'),
+        // The text around a removed @import forms no url().
+        ('fill:url@import;(x)', 'fill:url (x)'),
+      ]) {
+        expect(htmlSanitizeSvgCss(css), expected, reason: css);
+      }
+      // In an attribute, an unterminated url( goes whatever it points at.
+      expect(
+        htmlSanitizeSvg('<svg><rect fill="url(#a"/></svg>')!.markup,
+        isNot(contains('fill')),
+      );
+    });
+
+    test('hostile values are cleaned in linear time', () {
+      void parse(String svg) => HtmlEmailParser().parse(svg);
+      parse('<svg width="1em"><rect fill="url(#a)" style="fill:red"/></svg>');
+      for (final (label, size, make) in <(String, int, String Function(int))>[
+        (
+          'url( and spaces in an attribute',
+          300,
+          (n) => '<svg><rect fill="url(${' ' * n}"/></svg>',
+        ),
+        (
+          'url( and spaces in a style attribute',
+          350,
+          (n) => '<svg><rect style="fill:url(${' ' * n}"/></svg>',
+        ),
+        (
+          'url( and spaces in a style sheet',
+          350,
+          (n) => '<svg><style>a{fill:url(${' ' * n}</style></svg>',
+        ),
+        (
+          'repeated url(',
+          1200,
+          (n) => '<svg><rect fill="${'url(' * n}"/></svg>',
+        ),
+        (
+          'repeated url( in a style sheet',
+          1200,
+          (n) => '<svg><style>${'url(' * n}</style></svg>',
+        ),
+        (
+          'a long number as width',
+          1500,
+          (n) => '<svg width="${'1' * n}x"><rect/></svg>',
+        ),
+      ]) {
+        expectLinearTime(label, size, (n) => parse(make(n)));
+      }
     });
   });
 
@@ -410,6 +524,25 @@ void main() {
       expect(svg.aspectRatio, 3);
       expect(htmlSanitizeSvg('<svg width="50%"><rect/></svg>')!.size, isNull);
       expect(htmlSanitizeSvg('<p>not svg</p>'), isNull);
+    });
+
+    test('a length is a number and an absolute unit', () {
+      for (final (value, expected) in [
+        ('10', 10.0),
+        (' 10px ', 10.0),
+        ('10 PX', 10.0),
+        ('+1.5e1px', 15.0),
+        ('.5in', 48.0),
+        ('1e2', 100.0),
+        ('3pc', 48.0),
+      ]) {
+        expect(htmlSvgLength(value), expected, reason: value);
+      }
+      for (final value in [
+        null, '', 'px', '1.', '-1', '10%', '2em', '1e', '1 0', '1e999', //
+      ]) {
+        expect(htmlSvgLength(value), isNull, reason: '$value');
+      }
     });
   });
 }

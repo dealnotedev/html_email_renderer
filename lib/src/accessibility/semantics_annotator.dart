@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
 
@@ -9,6 +10,7 @@ import '../css/html_style.dart';
 import '../rendering/builder/build_session.dart';
 import '../rendering/html_build_result.dart';
 import '../rendering/html_render_context.dart';
+import '../rendering/layout/float_flow.dart' show cssBoundsWithFloats;
 import 'aria.dart';
 import 'paragraph_semantics.dart';
 
@@ -125,7 +127,7 @@ class HtmlSemanticsAnnotator {
         );
       }
       if (heading != null) {
-        box = Semantics(header: true, headingLevel: heading, child: box);
+        box = _BlockSemantics(header: true, headingLevel: heading, child: box);
       }
       if (isAnnouncedQuote) {
         return _QuoteSemantics(
@@ -229,11 +231,47 @@ class _QuoteSemantics extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Semantics(
+  Widget build(BuildContext context) => _BlockSemantics(
     container: true,
     explicitChildNodes: true,
     label: label ?? HtmlEmailLocalizations.of(context).quote,
     textDirection: direction,
     child: child,
   );
+}
+
+/// The [Semantics] of a block, whose node also covers the floats that overhang
+/// the block: exploring by touch only finds what lies inside the nodes around
+/// it.
+class _BlockSemantics extends Semantics {
+  _BlockSemantics({
+    super.container,
+    super.explicitChildNodes,
+    super.header,
+    super.headingLevel,
+    super.label,
+    super.textDirection,
+    super.child,
+  });
+
+  @override
+  RenderSemanticsAnnotations createRenderObject(BuildContext context) =>
+      _RenderBlockSemantics(
+        container: container,
+        explicitChildNodes: explicitChildNodes,
+        properties: properties,
+        textDirection: properties.textDirection,
+      );
+}
+
+class _RenderBlockSemantics extends RenderSemanticsAnnotations {
+  _RenderBlockSemantics({
+    required super.container,
+    required super.explicitChildNodes,
+    required super.properties,
+    required super.textDirection,
+  });
+
+  @override
+  Rect get semanticBounds => cssBoundsWithFloats(this);
 }

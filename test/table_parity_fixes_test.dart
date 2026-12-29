@@ -12,6 +12,8 @@ import 'package:html_email_renderer/src/rendering/layout/css_table/render_css_ta
 import 'package:html_email_renderer/src/rendering/layout/css_table/row_heights.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/test_images.dart';
+
 Widget _host(String html, {double width = 600}) => MaterialApp(
   home: Scaffold(
     body: SingleChildScrollView(
@@ -490,6 +492,165 @@ void main() {
     expect(reading(), order);
     expect(tops(), before);
     semantics.dispose();
+  });
+
+  group('inline-blocks in tables', () {
+    const long =
+        'We write to you once a month with news from the shop, new offers '
+        'and the dates of the next events.';
+
+    /// Shows [html] on a screen [width] px wide, without scrolling wide
+    /// tables (`HtmlOverflowStrategy.clip`).
+    Future<void> show(WidgetTester tester, String html, double width) {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = Size(width, 600);
+      addTearDown(tester.view.reset);
+      return tester.pumpWidget(
+        MaterialApp(
+          home: SingleChildScrollView(
+            child: HtmlEmailView(
+              html: html,
+              config: const HtmlRenderConfig(
+                overflow: HtmlOverflowStrategy.clip,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    RenderCssTable tableOf(WidgetTester tester, String text) =>
+        tester.renderObject<RenderCssTable>(
+          find
+              .ancestor(
+                of: find.text(text, findRichText: true),
+                matching: find.byType(CssTable),
+              )
+              .first,
+        );
+
+    testWidgets('a Foundation menu wraps and stays centred', (tester) async {
+      // Foundation for Emails makes menu items inline-block on phones. The
+      // table around the menu became 1,000,000px wide.
+      const html =
+          '''
+        <style>
+          table.menu{width:500px}
+          .menu[align=center]{width:auto!important}
+          @media (max-width:596px){
+            table.menu td,table.menu th{width:auto!important;
+              display:inline-block!important}
+          }
+        </style>
+        <table width="100%"><tr><td align="center"><center>
+          <table class="container" style="width:95%"><tr><td>$long</td></tr>
+          <tr><td><center><table class="menu" align="center"
+            style="margin:0 auto"><tr><td><table><tr>
+            <th>Terms</th><th>Privacy</th></tr></table></td></tr></table>
+          </center></td></tr></table></center></td></tr></table>''';
+      for (final width in [320.0, 375.0, 480.0]) {
+        await show(tester, html, width);
+        for (final table in tester.renderObjectList<RenderCssTable>(
+          find.byType(CssTable),
+        )) {
+          expect(table.size.width, lessThanOrEqualTo(width));
+        }
+        final terms = _rect(tester, 'Terms');
+        final privacy = _rect(tester, 'Privacy');
+        expect(privacy.top, terms.top);
+        expect((terms.left + privacy.right) / 2, closeTo(width / 2, 0.6));
+      }
+    });
+
+    testWidgets('a menu wider than the view takes several lines', (
+      tester,
+    ) async {
+      final items = [
+        for (final item in ['Account', 'Privacy', 'Contact', 'Settings'])
+          '<th style="display:inline-block">$item</th>',
+      ].join();
+      await show(
+        tester,
+        '<table><tr><td>$long</td></tr><tr><td><div '
+        'style="display:inline-block"><table><tr>$items</tr></table></div>'
+        '</td></tr></table>',
+        320,
+      );
+      expect(_table(tester).size.width, 320);
+      expect(_rect(tester, 'Contact').top, _rect(tester, 'Account').top);
+      expect(
+        _rect(tester, 'Settings').top,
+        greaterThan(_rect(tester, 'Account').top),
+      );
+    });
+
+    testWidgets('an inline-block of paragraphs wraps in its cell', (
+      tester,
+    ) async {
+      // Chrome: the cell needs the longest word, not the whole paragraph on
+      // one line.
+      await show(
+        tester,
+        '<table><tr><td><div style="display:inline-block"><p>$long</p></div>'
+        '</td><td>Price</td></tr></table>',
+        320,
+      );
+      expect(_table(tester).size.width, 320);
+      expect(_rect(tester, 'Price').right, lessThanOrEqualTo(320));
+    });
+
+    testWidgets('a picture in an inline-block keeps its width', (tester) async {
+      String mail(String style) =>
+          '<table><tr><td style="display:inline-block"><div '
+          'style="display:inline-block"><table><tr><td><img width="100" '
+          'height="40" style="display:block;$style" '
+          'src="$kEncodedPixelPng"></td></tr></table></div></td>'
+          '<td>$long</td></tr></table>';
+      await show(tester, mail(''), 320);
+      expect(tester.getSize(find.byType(RawImage)).width, 100);
+      // Chrome shrinks a fluid one for the text beside it.
+      await show(tester, mail('max-width:100%'), 320);
+      expect(tester.getSize(find.byType(RawImage)).width, lessThan(100));
+    });
+
+    testWidgets('a table of inline-block cells is as wide as they are', (
+      tester,
+    ) async {
+      const menu =
+          '<table><tr><td style="display:inline-block">One</td>'
+          '<td style="display:inline-block">Two</td></tr></table>';
+      // In the page, in a flex item, in a float and on one line.
+      for (final html in [
+        menu,
+        '<div style="display:flex"><div>$menu</div><div>Next</div></div>',
+        '<div style="float:right">$menu</div><p>Next</p>',
+        '<table><tr><td nowrap>Next $menu</td></tr></table>',
+      ]) {
+        await show(tester, html, 320);
+        expect(tableOf(tester, 'One').size.width, 88, reason: html);
+      }
+    });
+
+    testWidgets('percentage cells ask for their lines side by side', (
+      tester,
+    ) async {
+      // Columns that a phone rule stacked: 5 and 7 test glyphs wide, but the
+      // table fills the 160px it needs for both side by side, as in Chrome.
+      const cells =
+          '<td style="display:inline-block;width:100%">First</td>'
+          '<td style="display:inline-block;width:100%">Another</td>';
+      await show(tester, '<table><tr>$cells</tr></table>', 160);
+      expect(_table(tester).size.width, 160);
+      // In a line that does not wrap it asked for 1,000,000px.
+      await show(
+        tester,
+        '<table><tr><td nowrap><div style="display:inline-block"><table>'
+        '<tr>$cells</tr></table></div></td></tr></table>',
+        320,
+      );
+      expect(tableOf(tester, 'First').size.width, lessThanOrEqualTo(320));
+    });
   });
 }
 

@@ -102,6 +102,7 @@ class HtmlSectionMatch {
     dom.Node? last,
     this.attribution,
     this.isForward = false,
+    this.isAmbiguous = false,
   }) : _shape = _MatchShape.nodes,
        startNode = first,
        startOffset = 0,
@@ -118,6 +119,7 @@ class HtmlSectionMatch {
     int offset = 0,
     this.attribution,
     this.isForward = false,
+    this.isAmbiguous = false,
   }) : _shape = _MatchShape.toEnd,
        startNode = start,
        startOffset = offset,
@@ -133,6 +135,7 @@ class HtmlSectionMatch {
     required this.endOffset,
     this.attribution,
     this.isForward = false,
+    this.isAmbiguous = false,
   }) : _shape = _MatchShape.range;
 
   final _MatchShape _shape;
@@ -158,6 +161,11 @@ class HtmlSectionMatch {
   /// Whether the section is a forwarded message rather than quoted history.
   final bool isForward;
 
+  /// Whether the client writes the same markup for a reply and a forward
+  /// (Outlook), so [isForward] is not known: the message's subject or the
+  /// text above the section decides (see [detectHtmlSections]).
+  final bool isAmbiguous;
+
   /// Whether the section runs to the end of the document.
   bool get extendsToEnd => _shape == _MatchShape.toEnd;
 
@@ -170,7 +178,8 @@ class HtmlSectionMatch {
       identical(other.endNode, endNode) &&
       other.endOffset == endOffset &&
       other.attribution == attribution &&
-      other.isForward == isForward;
+      other.isForward == isForward &&
+      other.isAmbiguous == isAmbiguous;
 
   @override
   int get hashCode => Object.hash(
@@ -181,11 +190,13 @@ class HtmlSectionMatch {
     endOffset,
     attribution,
     isForward,
+    isAmbiguous,
   );
 
   @override
   String toString() =>
       'HtmlSectionMatch(${_shape.name}${isForward ? ', forward' : ''}'
+      '${isAmbiguous ? ', ambiguous' : ''}'
       '${attribution == null ? '' : ', "$attribution"'})';
 }
 
@@ -227,35 +238,50 @@ abstract class HtmlQuoteDetector extends HtmlSectionDetector {
   const HtmlQuoteDetector();
 
   /// Gmail: `div.gmail_quote` (or `gmail_quote_container`), or a lone
-  /// `blockquote.gmail_quote`. The attribution is the `.gmail_attr` text; a
-  /// `---------- Forwarded message ---------` attribution is a forward.
+  /// `blockquote.gmail_quote`. The attribution is the `.gmail_attr` text, or
+  /// in older messages the container's first line; a `---------- Forwarded
+  /// message ---------` attribution is a forward.
+  ///
+  /// When the sender wrote between or below the quoted blocks of the
+  /// container, each block is a section of its own, the first one with the
+  /// attribution, and the sender's text is in none of them. The same goes
+  /// for [yahoo] and [proton].
   static const HtmlQuoteDetector gmail = _GmailQuote();
 
-  /// Outlook on the web, Outlook.com and the new Outlook: everything after
-  /// `#appendonsend`, from the `<hr>` before `div#divRplyFwdMsg`, from
-  /// legacy Hotmail's `hr#stopSpelling`, and
-  /// `div#mail-editor-reference-message-container`.
+  /// Outlook on the web, Outlook.com, the new Outlook and Outlook mobile:
+  /// everything after `#appendonsend`, from the `<hr>` before
+  /// `div#divRplyFwdMsg`, from legacy Hotmail's `hr#stopSpelling`, and
+  /// `div#mail-editor-reference-message-container`. The markup is the same
+  /// for a reply and a forward ([HtmlSectionMatch.isAmbiguous]).
   static const HtmlQuoteDetector outlookWeb = _OutlookWebQuote();
 
   /// Outlook for Windows (Word HTML): from a header block in a div with only
   /// a solid top border (`border:none;border-top:solid #E1E1E1 1.0pt`), the
-  /// `_MailOriginal` bookmark or `div.OutlookMessageHeader`, to the end. A
-  /// `FW:`/`Fwd:` subject is a forward.
+  /// `_MailOriginal` bookmark or `div.OutlookMessageHeader`, to the end. The
+  /// markup is the same for a reply and a forward
+  /// ([HtmlSectionMatch.isAmbiguous]); the header's subject is the quoted
+  /// message's, so it does not tell them apart.
   static const HtmlQuoteDetector outlookDesktop = _OutlookDesktopQuote();
 
   /// Apple Mail: a `blockquote[type=cite]` introduced by an attribution
   /// (inside it, or just before it), from the attribution through the
-  /// blockquote. `Begin forwarded message:` makes it a forward.
+  /// blockquote. `Begin forwarded message:`, in the languages of
+  /// [HtmlQuoteText.isForwardSeparator], makes it a forward. The blockquotes
+  /// that directly follow without an attribution of their own belong to it:
+  /// iOS Mail puts the attribution (or a forward's header) in one and the
+  /// message in the next.
   static const HtmlQuoteDetector appleMail = _AppleMailQuote();
 
   /// Thunderbird: `div.moz-cite-prefix` and the `blockquote[type=cite]` after
   /// it; `div.moz-forward-container` is a forward.
   static const HtmlQuoteDetector thunderbird = _ThunderbirdQuote();
 
-  /// Yahoo: an element whose class or id contains `yahoo_quoted`.
+  /// Yahoo: an element whose class or id contains `yahoo_quoted`; a `-----
+  /// Forwarded Message -----` line at its start is a forward.
   static const HtmlQuoteDetector yahoo = _YahooQuote();
 
-  /// Proton Mail: `div.protonmail_quote` or `blockquote.protonmail_quote`.
+  /// Proton Mail: `div.protonmail_quote` or `blockquote.protonmail_quote`; a
+  /// `------- Forwarded Message -------` line at its start is a forward.
   static const HtmlQuoteDetector proton = _ProtonQuote();
 
   /// Any remaining `blockquote[type=cite]`.
@@ -264,7 +290,9 @@ abstract class HtmlQuoteDetector extends HtmlSectionDetector {
   /// Plain-text conventions (for messages of plain-text clients and
   /// `<pre>`): an attribution line (see [HtmlQuoteText.attributionLength])
   /// directly followed by `>` lines or a `<blockquote>`, and the original
-  /// and forwarded message separators (to the end of the message).
+  /// and forwarded message separators (to the end of the message). Outlook
+  /// writes `-----Original Message-----`, or a rule above the header, for
+  /// replies and forwards alike ([HtmlSectionMatch.isAmbiguous]).
   static const HtmlQuoteDetector plainText = _PlainTextQuote();
 
   /// Every built-in quote detector, in the order they are asked.
@@ -337,6 +365,7 @@ class HtmlDetectedSection {
     required this.endContainer,
     required this.endOffset,
     this.extendsToEnd = false,
+    this.isAmbiguous = false,
   }) : _order = null;
 
   const HtmlDetectedSection._(
@@ -349,6 +378,7 @@ class HtmlDetectedSection {
     required this.endContainer,
     required this.endOffset,
     required this.extendsToEnd,
+    required this.isAmbiguous,
   });
 
   /// What the section is.
@@ -374,6 +404,12 @@ class HtmlDetectedSection {
 
   /// Whether the section runs to the end of the scanned root.
   final bool extendsToEnd;
+
+  /// Whether the section's markup is the same for a reply and a forward
+  /// ([HtmlSectionMatch.isAmbiguous]): [kind] then follows from the
+  /// message's subject or the text above the section (see
+  /// [detectHtmlSections]).
+  final bool isAmbiguous;
 
   final HtmlDomOrder? _order;
 
@@ -406,7 +442,8 @@ class HtmlDetectedSection {
       other.startOffset == startOffset &&
       identical(other.endContainer, endContainer) &&
       other.endOffset == endOffset &&
-      other.extendsToEnd == extendsToEnd;
+      other.extendsToEnd == extendsToEnd &&
+      other.isAmbiguous == isAmbiguous;
 
   @override
   int get hashCode => Object.hash(
@@ -418,11 +455,13 @@ class HtmlDetectedSection {
     identityHashCode(endContainer),
     endOffset,
     extendsToEnd,
+    isAmbiguous,
   );
 
   @override
   String toString() =>
       'HtmlDetectedSection(${kind.name} by $detector'
+      '${isAmbiguous ? ', ambiguous' : ''}'
       '${extendsToEnd ? ', to end' : ''}'
       '${attribution == null ? '' : ', "$attribution"'})';
 }
@@ -442,6 +481,23 @@ class HtmlDetectedSection {
 /// throws is reported to [onDetectorError] and not asked again in this
 /// scan. The result is in document order, and its sections never overlap.
 ///
+/// Outlook writes the same markup for a reply and a forward
+/// ([HtmlSectionMatch.isAmbiguous]). The kind of such a section follows from
+/// the first of these that says something:
+///
+/// 1. [messageSubject], the subject of this message (not of the quoted one):
+///    a forward prefix (`FW:`, `Fwd:`, `WG:`, `TR:`, `Переслано:`…) makes it
+///    a forward, a reply prefix (`Re:`, `AW:`, `Отв:`…) a quote.
+/// 2. The text of the message outside its sections. When it says nothing of
+///    its own, the section is a forward: it has fewer than five letters and
+///    digits (`FYI`), or it is at most 100 characters long and points at the
+///    message below it (`Please see below`, `Zur Info`, `См. ниже`; in the
+///    languages of [HtmlQuoteText.isForwardSeparator]).
+///
+/// Otherwise the section is a quote. Without a subject, a forward under a
+/// longer note is therefore taken for a reply, and a reply that only says
+/// `Ok` for a forward.
+///
 /// ```dart
 /// final email = HtmlEmailParser().parse(html);
 /// for (final section in detectHtmlSections(email.root)) {
@@ -456,18 +512,29 @@ List<HtmlDetectedSection> detectHtmlSections(
   List<HtmlQuoteDetector> quoteDetectors = HtmlQuoteDetector.defaults,
   List<HtmlSignatureDetector> signatureDetectors =
       HtmlSignatureDetector.defaults,
+  String? messageSubject,
   bool Function(dom.Element element)? isHidden,
   void Function(HtmlSectionDetector detector, Object error, StackTrace stack)?
   onDetectorError,
-}) => detectSectionsIn(
-  HtmlDomOrder(root),
-  quoteDetectors: quoteDetectors,
-  signatureDetectors: signatureDetectors,
-  isHidden: isHidden,
-  onDetectorError: onDetectorError,
-);
+}) {
+  final order = HtmlDomOrder(root);
+  return settleSectionKinds(
+    order,
+    detectSectionsIn(
+      order,
+      quoteDetectors: quoteDetectors,
+      signatureDetectors: signatureDetectors,
+      isHidden: isHidden,
+      onDetectorError: onDetectorError,
+    ),
+    messageSubject: messageSubject,
+    isHidden: isHidden,
+  );
+}
 
-/// [detectHtmlSections] over an existing [order]. Internal to the package.
+/// [detectHtmlSections] over an existing [order], with every ambiguous
+/// section still a quote (see [settleSectionKinds]). Internal to the
+/// package.
 @internal
 List<HtmlDetectedSection> detectSectionsIn(
   HtmlDomOrder order, {
@@ -484,6 +551,135 @@ List<HtmlDetectedSection> detectSectionsIn(
   isHidden,
   onDetectorError,
 ).scan();
+
+/// [sections] of the document of [order], each ambiguous one as the kind
+/// that [messageSubject] or the text outside the sections gives it (the rule
+/// is on [detectHtmlSections]).
+///
+/// The text leaves out the subtrees for which [isHidden] and the text
+/// directly in elements for which [isTextHidden] returns true. Internal to
+/// the package.
+@internal
+List<HtmlDetectedSection> settleSectionKinds(
+  HtmlDomOrder order,
+  List<HtmlDetectedSection> sections, {
+  String? messageSubject,
+  bool Function(dom.Element element)? isHidden,
+  bool Function(dom.Element element)? isTextHidden,
+}) {
+  if (!sections.any((section) => section.isAmbiguous)) return sections;
+  final isForward =
+      HtmlQuoteText.isForwardedBySubject(messageSubject) ??
+      HtmlQuoteText.isCoveringNote(
+        _textOutside(order, sections, isHidden, isTextHidden),
+      );
+  if (!isForward) return sections;
+  return List.unmodifiable([
+    for (final section in sections)
+      if (section.isAmbiguous)
+        HtmlDetectedSection._(
+          order,
+          kind: HtmlMessageSectionKind.forward,
+          detector: section.detector,
+          attribution: section.attribution,
+          startContainer: section.startContainer,
+          startOffset: section.startOffset,
+          endContainer: section.endContainer,
+          endOffset: section.endOffset,
+          extendsToEnd: section.extendsToEnd,
+          isAmbiguous: true,
+        )
+      else
+        section,
+  ]);
+}
+
+/// The start of the document's text outside [sections] (in document order),
+/// white space collapsed: enough of it for [HtmlQuoteText.isCoveringNote].
+String _textOutside(
+  HtmlDomOrder order,
+  List<HtmlDetectedSection> sections,
+  bool Function(dom.Element element)? isHidden,
+  bool Function(dom.Element element)? isTextHidden,
+) {
+  final ranges = [
+    for (final section in sections)
+      if (order.positionOf(section.startContainer, section.startOffset)
+          case final start?)
+        if (order.positionOf(section.endContainer, section.endOffset)
+            case final end?)
+          (start, end),
+  ];
+  final text = StringBuffer();
+  var space = false;
+  void add(String data, int from, int to) {
+    for (var i = from; i < to; i++) {
+      final c = data.codeUnitAt(i);
+      if (isFillerOrSpace(c)) {
+        space = true;
+        continue;
+      }
+      if (space && text.isNotEmpty) text.write(' ');
+      space = false;
+      text.writeCharCode(c);
+      if (text.length > HtmlQuoteText.maxCoveringNoteLength) return;
+    }
+  }
+
+  final nodes = order.nodes;
+  var next = 0;
+  var i = 0;
+  var offset = 0;
+  while (i < nodes.length &&
+      text.length <= HtmlQuoteText.maxCoveringNoteLength) {
+    final node = nodes[i];
+    final position = HtmlDomOrder.pack(i, offset);
+    while (next < ranges.length && ranges[next].$2 <= position) {
+      next++;
+    }
+    final range = next < ranges.length ? ranges[next] : null;
+    if (range != null && range.$1 <= position) {
+      // Go on where the section ends, in this text node or after it.
+      if (node is dom.Text && HtmlDomOrder.indexOfPosition(range.$2) == i) {
+        offset = HtmlDomOrder.offsetOfPosition(range.$2);
+      } else {
+        final after = HtmlDomOrder.nextIndexAt(range.$2);
+        i = after > i ? after : i + 1;
+        offset = 0;
+      }
+      continue;
+    }
+    if (node is dom.Text) {
+      final startsHere =
+          range != null && HtmlDomOrder.indexOfPosition(range.$1) == i;
+      final end = startsHere
+          ? HtmlDomOrder.offsetOfPosition(range.$1)
+          : node.data.length;
+      final parent = node.parent;
+      if (parent == null || !(isTextHidden?.call(parent) ?? false)) {
+        add(node.data, offset, end);
+      }
+      if (startsHere) {
+        offset = end;
+        continue;
+      }
+    } else if (node is dom.Element) {
+      final tag = node.localName;
+      if (tag == 'head' ||
+          tag == 'script' ||
+          tag == 'style' ||
+          (i > 0 && (isHidden?.call(node) ?? false))) {
+        i = order.lastOf(i) + 1;
+        offset = 0;
+        continue;
+      }
+      if (tag == 'br' || _blockTags.contains(tag)) space = true;
+    }
+    i++;
+    offset = 0;
+  }
+  return text.toString();
+}
 
 // --- Results of an analysis ---
 
@@ -1073,6 +1269,7 @@ final class _Found {
     required this.endOffset,
     required this.end,
     required this.toEnd,
+    required this.isAmbiguous,
   });
 
   final HtmlMessageSectionKind kind;
@@ -1085,6 +1282,7 @@ final class _Found {
   int endOffset;
   int end;
   bool toEnd;
+  final bool isAmbiguous;
 }
 
 final class _Scanner {
@@ -1129,6 +1327,12 @@ final class _Scanner {
       }
       final next = _askElement(node, i);
       if (next != null) {
+        // A section that ends inside the element leaves its other lines.
+        if (_floor > HtmlDomOrder.pack(i, 0) &&
+            _floor < order.endOf(node)! &&
+            _blockTags.contains(node.localName)) {
+          _offerLines(blockLinesOf(node, isHidden: isHidden));
+        }
         i = next;
         continue;
       }
@@ -1153,6 +1357,7 @@ final class _Scanner {
             endContainer: found.endContainer,
             endOffset: found.endOffset,
             extendsToEnd: found.toEnd,
+            isAmbiguous: found.isAmbiguous,
           ),
     ]);
   }
@@ -1245,6 +1450,7 @@ final class _Scanner {
       endOffset: endOffset,
       end: end,
       toEnd: match.extendsToEnd,
+      isAmbiguous: kind == HtmlMessageSectionKind.quote && match.isAmbiguous,
     );
     if (signature) {
       if (match.extendsToEnd) {
@@ -1898,19 +2104,176 @@ dom.Element? _blockOf(dom.Node node) {
   return null;
 }
 
-/// Whether the header lines of a quoted message have a forward subject.
-bool _hasForwardSubject(Iterable<String> lines) {
-  for (final line in lines) {
-    final subject = HtmlQuoteText.subjectOf(line);
-    if (subject != null) return HtmlQuoteText.isForwardSubject(subject);
+/// The first [count] non-blank line texts of [element].
+List<String> _headerLines(dom.Element element, int count) => [
+  for (final line in _firstLinesOf(element, count)) line.text,
+];
+
+/// Whether a message header block starts within the first three [lines].
+bool _startsWithHeader(List<String> lines) {
+  for (var i = 0; i < 3; i++) {
+    if (HtmlQuoteText.isHeaderBlock(lines, i)) return true;
   }
   return false;
 }
 
-/// The first [count] non-blank line texts of [element].
-List<String> _headerLines(dom.Element element, [int count = 8]) => [
-  for (final line in _firstLinesOf(element, count)) line.text,
-];
+/// The child of [parent] that is [node] or holds it; null outside [parent].
+dom.Node? _childHolding(dom.Node parent, dom.Node node) {
+  dom.Node? current = node;
+  while (current != null) {
+    final above = current.parentNode;
+    if (identical(above, parent)) return current;
+    current = above;
+  }
+  return null;
+}
+
+/// The section of a client's quote [container] (`div.gmail_quote`): an
+/// introduction followed by the quoted text, in blocks for which [isBlock]
+/// returns true or in any `<blockquote>`.
+///
+/// The introduction is the client's own [attribution] element or, without
+/// one, the container's first lines. A forward separator there makes the
+/// container a forward, and a bare message header leaves that open.
+///
+/// The container is one section unless its sender wrote in it: text or an
+/// image after a quoted block, or text before the first one. Then the
+/// section is the first block, with the introduction directly above it, and
+/// the detector finds the later blocks when it is asked about them (see
+/// [_isQuotedIn]). Text between the introduction and a plain `<blockquote>`
+/// may be quoted without a block of its own, with an older quote inside:
+/// such a container is not split.
+HtmlSectionMatch _matchQuoteContainer(
+  dom.Element container, {
+  dom.Element? attribution,
+  required bool Function(dom.Element element) isContainer,
+  required bool Function(dom.Element element) isBlock,
+}) {
+  dom.Element? block;
+  var writtenAfter = false;
+  final stack = <dom.Node>[...container.nodes.reversed];
+  while (stack.isNotEmpty && !writtenAfter) {
+    final node = stack.removeLast();
+    if (identical(node, attribution)) continue;
+    if (node is dom.Element) {
+      if (node.localName == 'blockquote' || isBlock(node)) {
+        block ??= node;
+        continue;
+      }
+      if (isContainer(node)) continue;
+    }
+    if (block != null && _isDomContent(node)) writtenAfter = true;
+    stack.addAll(node.nodes.reversed);
+  }
+  // The lines before the first block, outside the attribution element, and
+  // how many of them are above that element.
+  final lines = <HtmlTextLine>[];
+  var above = 0;
+  for (final line in _subtreeLines(container)) {
+    // Zero-width characters are no text of the sender.
+    if (isBlankText(line.text)) continue;
+    if (block != null && _childHolding(block, line.startNode) != null) break;
+    if (attribution != null &&
+        _childHolding(attribution, line.startNode) != null) {
+      above = lines.length;
+      continue;
+    }
+    lines.add(line);
+    if (lines.length >= 10) break;
+  }
+  final texts = [for (final line in lines) line.text];
+  String? text;
+  var isForward = false;
+  var isAmbiguous = false;
+  // How many of the lines introduce the quoted text.
+  var introduction = 0;
+  if (attribution != null) {
+    final own = [
+      for (final line in _subtreeLines(attribution))
+        if (!line.isBlank) line.text,
+    ];
+    text = collapseSectionText(own.join(' '));
+    isForward = own.isNotEmpty && HtmlQuoteText.isForwardSeparator(own.first);
+  } else if (texts.isNotEmpty) {
+    // Proton once wrote `------- Original Message -------` first.
+    final first =
+        texts.length > 1 && HtmlQuoteText.isOriginalMessageSeparator(texts[0])
+        ? 1
+        : 0;
+    final length = HtmlQuoteText.attributionLength(texts, first);
+    isForward = HtmlQuoteText.isForwardSeparator(texts.first);
+    if (isForward) {
+      text = texts.first;
+    } else if (length > 0) {
+      introduction = first + length;
+      text = texts.sublist(first, introduction).join(' ');
+    } else {
+      isAmbiguous = _startsWithHeader(texts);
+      introduction = texts.length;
+    }
+  }
+  final marked = block != null && isBlock(block);
+  final writtenBefore = lines.length > introduction;
+  // One unknown line may be an attribution in another language.
+  final splits =
+      block != null &&
+      !isForward &&
+      (marked
+          ? writtenBefore || writtenAfter
+          : writtenAfter &&
+                !writtenBefore &&
+                (text != null || lines.length < 2));
+  if (!splits) {
+    return HtmlSectionMatch.nodes(
+      container,
+      attribution: text,
+      isForward: isForward,
+      isAmbiguous: isAmbiguous,
+    );
+  }
+  final start = attribution ?? lines.firstOrNull?.startNode;
+  final introduces = start != null && lines.length == introduction + above;
+  if (!introduces) {
+    return HtmlSectionMatch.nodes(
+      block,
+      attribution: text,
+      isAmbiguous: isAmbiguous,
+    );
+  }
+  final parent = block.parentNode!;
+  if (_childHolding(parent, start) case final first?) {
+    return HtmlSectionMatch.nodes(
+      first,
+      last: block,
+      attribution: text,
+      isAmbiguous: isAmbiguous,
+    );
+  }
+  final startParent = attribution?.parentNode ?? container;
+  return HtmlSectionMatch.range(
+    startNode: startParent,
+    startOffset: attribution == null
+        ? 0
+        : indexOfChildNode(startParent.nodes, attribution),
+    endNode: parent,
+    endOffset: indexOfChildNode(parent.nodes, block) + 1,
+    attribution: text,
+    isAmbiguous: isAmbiguous,
+  );
+}
+
+/// Whether [element] is in a quote container that [isContainer] recognises,
+/// outside its other blockquotes.
+bool _isQuotedIn(
+  dom.Element element,
+  bool Function(dom.Element element) isContainer,
+) {
+  for (var up = element.parent; up != null; up = up.parent) {
+    if (isContainer(up)) return true;
+    if (up.localName == 'blockquote') return false;
+  }
+  return false;
+}
 
 // --- Built-in quote detectors ---
 
@@ -1922,28 +2285,48 @@ final class _GmailQuote extends HtmlQuoteDetector {
 
   @override
   HtmlSectionMatch? matchElement(dom.Element element) {
-    final markers = _markersOf(element);
-    final tag = element.localName;
-    final container =
-        tag == 'div' &&
-        (markers.hasClass('gmail_quote') ||
-            markers.hasClass('gmail_quote_container'));
-    final lone = tag == 'blockquote' && markers.hasClass('gmail_quote');
-    if (!container && !lone) return null;
-    final attribution = _attributionOf(element);
-    final forward =
-        attribution != null &&
-        HtmlQuoteText.isForwardSeparator(attribution.$2.firstOrNull ?? '');
-    return HtmlSectionMatch.nodes(
-      element,
-      attribution: attribution?.$1,
-      isForward: forward,
-    );
+    if (_isContainer(element)) {
+      return _matchQuoteContainer(
+        element,
+        attribution: _attributionOf(element),
+        isContainer: _isContainer,
+        isBlock: _isBlock,
+      );
+    }
+    if (element.localName != 'blockquote') return null;
+    if (_isBlock(element)) {
+      final attribution = _attributionOf(element);
+      final first = _firstLinesOf(element, 1).firstOrNull;
+      // A later `.gmail_attr` introduces an older quote inside this one.
+      if (attribution == null ||
+          first == null ||
+          _childHolding(attribution, first.startNode) == null) {
+        return HtmlSectionMatch.nodes(element);
+      }
+      return HtmlSectionMatch.nodes(
+        element,
+        attribution: collapseSectionText(attribution.text),
+        isForward: HtmlQuoteText.isForwardSeparator(first.text),
+      );
+    }
+    return _isQuotedIn(element, _isContainer)
+        ? HtmlSectionMatch.nodes(element)
+        : null;
   }
 
-  /// The text of the first `.gmail_attr` before the quote's blockquote, and
-  /// its lines.
-  static (String, List<String>)? _attributionOf(dom.Element quote) {
+  static bool _isContainer(dom.Element element) {
+    if (element.localName != 'div') return false;
+    final markers = _markersOf(element);
+    return markers.hasClass('gmail_quote') ||
+        markers.hasClass('gmail_quote_container');
+  }
+
+  static bool _isBlock(dom.Element element) =>
+      element.localName == 'blockquote' &&
+      _markersOf(element).hasClass('gmail_quote');
+
+  /// The first `.gmail_attr` before the quote's blockquote.
+  static dom.Element? _attributionOf(dom.Element quote) {
     final stack = <dom.Node>[...quote.nodes.reversed];
     var visited = 0;
     while (stack.isNotEmpty && visited < 200) {
@@ -1952,12 +2335,7 @@ final class _GmailQuote extends HtmlQuoteDetector {
       if (node is! dom.Element) continue;
       if (node.localName == 'blockquote') return null;
       if (_markersOf(node).hasClass('gmail_attr')) {
-        final lines = [
-          for (final line in _subtreeLines(node))
-            if (!line.isBlank) line.text,
-        ];
-        final text = collapseSectionText(lines.join(' '));
-        return text == null ? null : (text, lines);
+        return isBlankText(node.text) ? null : node;
       }
       stack.addAll(node.nodes.reversed);
     }
@@ -1983,22 +2361,40 @@ final class _OutlookWebQuote extends HtmlQuoteDetector {
         return HtmlSectionMatch.toEnd(
           parent,
           offset: indexOfChildNode(parent.nodes, element) + 1,
+          attribution: _headerIn(_linesAfter(element, 0)),
+          isAmbiguous: true,
         );
       case 'divrplyfwdmsg':
-        final lines = _headerLines(element);
         final previous = _previousMeaningfulSibling(element);
         final start = previous is dom.Element && previous.localName == 'hr'
             ? previous
             : element;
         return HtmlSectionMatch.toEnd(
           start,
-          attribution: lines.isEmpty ? null : lines.first,
-          isForward: _hasForwardSubject(lines),
+          attribution: _headerLines(element, 1).firstOrNull,
+          isAmbiguous: true,
         );
       case 'stopspelling' when element.localName == 'hr':
-        return HtmlSectionMatch.toEnd(element);
+        return HtmlSectionMatch.toEnd(
+          element,
+          attribution: _headerIn(_linesAfter(element, 0)),
+          isAmbiguous: true,
+        );
       case 'mail-editor-reference-message-container':
-        return HtmlSectionMatch.nodes(element);
+        return HtmlSectionMatch.nodes(
+          element,
+          attribution: _headerIn(_subtreeLines(element)),
+          isAmbiguous: true,
+        );
+    }
+    return null;
+  }
+
+  /// The first of [lines] with text, when it is a `From:` line.
+  static String? _headerIn(Iterable<HtmlTextLine> lines) {
+    for (final line in lines) {
+      if (line.isBlank) continue;
+      return HtmlQuoteText.isHeaderLabel(line.text) ? line.text : null;
     }
     return null;
   }
@@ -2017,20 +2413,18 @@ final class _OutlookDesktopQuote extends HtmlQuoteDetector {
       final name = element.attributes['name'];
       if (name != '_MailOriginal') return null;
       final block = _blockOf(element) ?? element;
-      final lines = _headerLines(block);
       return HtmlSectionMatch.toEnd(
         block,
-        attribution: lines.isEmpty ? null : lines.first,
-        isForward: _hasForwardSubject(lines),
+        attribution: _headerLines(block, 1).firstOrNull,
+        isAmbiguous: true,
       );
     }
     if (tag != 'div') return null;
     if (_markersOf(element).hasClass('outlookmessageheader')) {
-      final lines = _headerLines(element);
       return HtmlSectionMatch.toEnd(
         element,
-        attribution: lines.isEmpty ? null : lines.first,
-        isForward: _hasForwardSubject(lines),
+        attribution: _headerLines(element, 1).firstOrNull,
+        isAmbiguous: true,
       );
     }
     final style = element.attributes['style'];
@@ -2048,17 +2442,18 @@ final class _OutlookDesktopQuote extends HtmlQuoteDetector {
         !none('left')) {
       return null;
     }
-    final lines = _headerLines(element);
-    if (lines.isEmpty || !HtmlQuoteText.isHeaderLabel(lines.first)) {
-      return null;
-    }
+    final header = _headerLines(element, 1).firstOrNull;
+    if (header == null || !HtmlQuoteText.isHeaderLabel(header)) return null;
     return HtmlSectionMatch.toEnd(
       element,
-      attribution: lines.first,
-      isForward: _hasForwardSubject(lines),
+      attribution: header,
+      isAmbiguous: true,
     );
   }
 }
+
+/// What a cite blockquote without any text of its own message holds.
+enum _Introduction { none, attribution, header }
 
 final class _AppleMailQuote extends HtmlQuoteDetector {
   const _AppleMailQuote();
@@ -2069,38 +2464,124 @@ final class _AppleMailQuote extends HtmlQuoteDetector {
   @override
   HtmlSectionMatch? matchElement(dom.Element element) {
     if (!_isCiteBlockquote(element)) return null;
-    final first = _firstLinesOf(element, 2);
+    final first = _headerLines(element, 9);
     if (first.isNotEmpty) {
-      final texts = [for (final line in first) line.text];
-      if (HtmlQuoteText.isForwardSeparator(texts.first)) {
+      if (HtmlQuoteText.isForwardSeparator(first.first)) {
         return HtmlSectionMatch.nodes(
           element,
-          attribution: texts.first,
+          last: _lastOfQuote(element, element, isForward: true),
+          attribution: first.first,
           isForward: true,
         );
       }
-      final length = HtmlQuoteText.attributionLength(texts, 0);
+      final length = HtmlQuoteText.attributionLength(first, 0);
       if (length > 0) {
         return HtmlSectionMatch.nodes(
           element,
-          attribution: texts.take(length).join(' '),
+          last: _lastOfQuote(element, element),
+          attribution: first.take(length).join(' '),
         );
       }
     }
     final previous = _previousMeaningfulSibling(element);
-    if (previous == null) return null;
-    final trailing = _trailingAttribution(_lastLinesOf(previous));
-    if (trailing == null) return null;
+    final trailing = previous == null
+        ? null
+        : _trailingAttribution(_lastLinesOf(previous));
+    if (trailing == null) {
+      // A header with an introduction in another language, or with none.
+      if (!_startsWithHeader(first)) return null;
+      return HtmlSectionMatch.nodes(
+        element,
+        last: _lastOfQuote(element, element),
+        attribution: first.firstWhere(HtmlQuoteText.isHeaderLabel),
+        isAmbiguous: true,
+      );
+    }
     final (line, attribution, forward) = trailing;
-    final parent = element.parentNode!;
+    final last = _lastOfQuote(
+      element,
+      line.startNode,
+      startOffset: line.startOffset,
+      isForward: forward,
+    );
+    final parent = last.parentNode!;
     return HtmlSectionMatch.range(
       startNode: line.startNode,
       startOffset: line.startOffset,
       endNode: parent,
-      endOffset: indexOfChildNode(parent.nodes, element) + 1,
+      endOffset: indexOfChildNode(parent.nodes, last) + 1,
       attribution: attribution,
       isForward: forward,
     );
+  }
+
+  /// The last of the cite blockquotes that hold the message quoted from
+  /// [quote] on: the ones with nothing between them, up to one with an
+  /// attribution of its own. What follows a blockquote with only an
+  /// attribution or a message header is always its text.
+  ///
+  /// The section starts at [start], a node or a position in a text node.
+  /// A blockquote in a box of its own that could not fold with it as one run
+  /// of siblings stays a section of its own, except in a forward or below a
+  /// message header: there it is the forwarded message, which stays visible.
+  static dom.Element _lastOfQuote(
+    dom.Element quote,
+    dom.Node start, {
+    int startOffset = 0,
+    bool isForward = false,
+  }) {
+    var last = quote;
+    while (true) {
+      final next = _nextContentAfter(last, 0);
+      if (next is! dom.Element || !_isCiteBlockquote(next)) return last;
+      final introduction = identical(last, quote)
+          ? _introductionIn(quote)
+          : _Introduction.none;
+      if (introduction != _Introduction.header) {
+        if (!isForward && !_startsBeside(start, startOffset, next)) {
+          return last;
+        }
+        if (introduction == _Introduction.none) {
+          final lines = _headerLines(next, 2);
+          if (lines.isNotEmpty &&
+              (HtmlQuoteText.isForwardSeparator(lines.first) ||
+                  HtmlQuoteText.attributionLength(lines, 0) > 0)) {
+            return last;
+          }
+        }
+      }
+      last = next;
+    }
+  }
+
+  /// Whether [start] (from [offset] on in a text node) is a sibling of
+  /// [next] or the first content of one.
+  static bool _startsBeside(dom.Node start, int offset, dom.Element next) {
+    if (start is dom.Text && !isBlankTextRange(start.data, 0, offset)) {
+      return false;
+    }
+    final parent = next.parentNode;
+    for (dom.Node? node = start; node != null; node = node.parentNode) {
+      if (identical(node.parentNode, parent)) return true;
+      if (_previousMeaningfulSibling(node) != null) return false;
+    }
+    return false;
+  }
+
+  /// What [quote] holds when it is nothing but an introduction.
+  static _Introduction _introductionIn(dom.Element quote) {
+    final lines = _headerLines(quote, 13);
+    if (lines.isEmpty || lines.length > 12) return _Introduction.none;
+    final length = HtmlQuoteText.attributionLength(lines, 0);
+    if (length > 0) {
+      return length == lines.length
+          ? _Introduction.attribution
+          : _Introduction.none;
+    }
+    final header = HtmlQuoteText.isForwardSeparator(lines.first) ? 1 : 0;
+    return lines.skip(header).every(HtmlQuoteText.isHeaderLine)
+        ? _Introduction.header
+        : _Introduction.none;
   }
 
   @override
@@ -2113,8 +2594,15 @@ final class _AppleMailQuote extends HtmlQuoteDetector {
     final last = attribution.last;
     final next = _nextContentAfter(last.endNode, last.endOffset);
     if (next is! dom.Element || !_isCiteBlockquote(next)) return null;
-    final parent = next.parentNode!;
-    final end = indexOfChildNode(parent.nodes, next) + 1;
+    final line = lines[index];
+    final quote = _lastOfQuote(
+      next,
+      line.startNode,
+      startOffset: line.startOffset,
+      isForward: forward,
+    );
+    final parent = quote.parentNode!;
+    final end = indexOfChildNode(parent.nodes, quote) + 1;
     final (startNode, startOffset) = _rangeStart(lines, index, parent, end);
     return HtmlSectionMatch.range(
       startNode: startNode,
@@ -2258,12 +2746,35 @@ final class _YahooQuote extends HtmlQuoteDetector {
 
   @override
   HtmlSectionMatch? matchElement(dom.Element element) {
-    final markers = _markersOf(element);
-    final quoted =
-        (markers.id?.contains('yahoo_quoted') ?? false) ||
-        markers.classes.any((token) => token.contains('yahoo_quoted'));
-    return quoted ? HtmlSectionMatch.nodes(element) : null;
+    if (_isContainer(element)) {
+      return _matchQuoteContainer(
+        element,
+        isContainer: _isContainer,
+        isBlock: _isBlock,
+      );
+    }
+    return (element.localName == 'blockquote' || _isBlock(element)) &&
+            _isQuotedIn(element, _isContainer)
+        ? HtmlSectionMatch.nodes(element)
+        : null;
   }
+
+  static bool _isContainer(dom.Element element) {
+    final markers = _markersOf(element);
+    return (markers.id?.contains('yahoo_quoted') ?? false) ||
+        markers.classes.any((token) => token.contains('yahoo_quoted'));
+  }
+
+  /// Whether [element] is the wrapper Yahoo puts a received message in: its
+  /// id is just the `yiv<digits>` prefix of the ids inside.
+  static bool _isBlock(dom.Element element) {
+    final id = element.attributes['id'];
+    return id != null && _wrapperId.hasMatch(id);
+  }
+
+  static final RegExp _wrapperId = RegExp(
+    r'^(?:ydp[0-9a-f]{1,8})?yiv\d{1,20}$',
+  );
 }
 
 final class _ProtonQuote extends HtmlQuoteDetector {
@@ -2274,13 +2785,27 @@ final class _ProtonQuote extends HtmlQuoteDetector {
 
   @override
   HtmlSectionMatch? matchElement(dom.Element element) {
-    final tag = element.localName;
-    if ((tag == 'div' || tag == 'blockquote') &&
-        _markersOf(element).hasClass('protonmail_quote')) {
-      return HtmlSectionMatch.nodes(element);
+    if (_isContainer(element)) {
+      return _matchQuoteContainer(
+        element,
+        isContainer: _isContainer,
+        isBlock: _isBlock,
+      );
     }
-    return null;
+    return _isBlock(element) ||
+            (element.localName == 'blockquote' &&
+                _isQuotedIn(element, _isContainer))
+        ? HtmlSectionMatch.nodes(element)
+        : null;
   }
+
+  static bool _isContainer(dom.Element element) =>
+      element.localName == 'div' &&
+      _markersOf(element).hasClass('protonmail_quote');
+
+  static bool _isBlock(dom.Element element) =>
+      element.localName == 'blockquote' &&
+      _markersOf(element).hasClass('protonmail_quote');
 }
 
 final class _CiteBlockquote extends HtmlQuoteDetector {
@@ -2306,7 +2831,11 @@ final class _PlainTextQuote extends HtmlQuoteDetector {
     final text = line.text;
     if (text.isEmpty) return null;
     if (HtmlQuoteText.isOriginalMessageSeparator(text)) {
-      return HtmlSectionMatch.toEnd(line.startNode, offset: line.startOffset);
+      return HtmlSectionMatch.toEnd(
+        line.startNode,
+        offset: line.startOffset,
+        isAmbiguous: true,
+      );
     }
     if (HtmlQuoteText.isForwardSeparator(text)) {
       return HtmlSectionMatch.toEnd(
@@ -2327,7 +2856,7 @@ final class _PlainTextQuote extends HtmlQuoteDetector {
             line.startNode,
             offset: line.startOffset,
             attribution: following[i],
-            isForward: _hasForwardSubject(following),
+            isAmbiguous: true,
           );
         }
       }

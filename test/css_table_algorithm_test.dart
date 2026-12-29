@@ -49,6 +49,36 @@ Matcher pairwise<T>(List<T> expected, bool Function(T, T) equal) =>
     );
 
 void main() {
+  group('narrowing columns to a width', () {
+    test('is in proportion to them while every column keeps its floor', () {
+      expect(
+        narrowCssTableColumns([100, 200, 300], [20, 20, 20], 300),
+        _widths([50, 100, 150]),
+      );
+    });
+
+    test('takes from the others what a column at its floor keeps', () {
+      // In proportion the columns would get 50, 100 and 150.
+      expect(
+        narrowCssTableColumns([100, 200, 300], [90, 20, 20], 300),
+        _widths([90, 84, 126]),
+      );
+      // The second column reaches its floor only after the first kept its.
+      expect(
+        narrowCssTableColumns([100, 200, 300], [90, 100, 20], 300),
+        _widths([90, 100, 110]),
+      );
+    });
+
+    test('is not possible below the floors', () {
+      expect(
+        narrowCssTableColumns([100, 200, 300], [90, 100, 110], 300),
+        _widths([90, 100, 110]),
+      );
+      expect(narrowCssTableColumns([100, 200], [90, 100], 150), isNull);
+    });
+  });
+
   group('column widths', () {
     // Qty | Description | Price: min 30/100/50, max 40/400/80.
     final invoice = [

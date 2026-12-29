@@ -238,6 +238,249 @@ void main() {
       expect(reports.single.fitScale, 1);
     });
 
+    testWidgets('content that does not fit is listed', (tester) async {
+      final line = List.generate(40, (i) => 'word$i').join(' ');
+      final html =
+          '<table width="100%"><tr>${'<td>amount</td>' * 12}</tr></table>'
+          '<p>Text that wraps as usual.</p><pre>$line</pre>'
+          '<div style="width:600px;text-align:right">PAYNOW</div>'
+          '<div style="width:600px;height:4px"></div>';
+      final reports = <HtmlRenderReport>[];
+      Future<List<HtmlWideContent>> wideUnder(
+        HtmlOverflowStrategy overflow, {
+        String? message,
+      }) async {
+        reports.clear();
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(
+          _host(
+            SingleChildScrollView(
+              child: HtmlEmailView(
+                html: message ?? html,
+                config: HtmlRenderConfig(
+                  overflow: overflow,
+                  onRenderReport: reports.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        return reports.single.wideContent;
+      }
+
+      final adaptive = await wideUnder(HtmlOverflowStrategy.adaptive);
+      expect(
+        [for (final content in adaptive) content.kind],
+        [
+          HtmlWideContentKind.table,
+          HtmlWideContentKind.preformatted,
+          HtmlWideContentKind.block,
+        ],
+      );
+      // 12 words of 6 characters, 14px each.
+      expect(adaptive.first.naturalWidth, greaterThanOrEqualTo(12 * 6 * 14));
+      for (final content in adaptive) {
+        expect(content.availableWidth, 400);
+        expect(content.naturalWidth, greaterThan(400));
+      }
+      expect(adaptive.last.naturalWidth, 600);
+      expect(reports.single.naturalWidth, isNull);
+      expect(reports.single.toString(), contains('wide: [HtmlWideContent('));
+      // The same content is out of reach under clip.
+      expect(await wideUnder(HtmlOverflowStrategy.clip), adaptive);
+      // The strategies that treat the message as a whole have no list.
+      expect(await wideUnder(HtmlOverflowStrategy.fitToWidth), isEmpty);
+      expect(await wideUnder(HtmlOverflowStrategy.horizontalScroll), isEmpty);
+      // A layout table that reflows fits.
+      for (final overflow in [
+        HtmlOverflowStrategy.adaptive,
+        HtmlOverflowStrategy.clip,
+      ]) {
+        expect(
+          await wideUnder(
+            overflow,
+            message:
+                '<table width="600"><tr><td>Some words</td><td>and more</td>'
+                '</tr></table><p>Fits</p>',
+          ),
+          isEmpty,
+          reason: overflow.name,
+        );
+      }
+    });
+
+    testWidgets('a row of flex items or a grid that is cut off is listed', (
+      tester,
+    ) async {
+      Future<List<HtmlWideContent>> wideUnder(
+        HtmlOverflowStrategy overflow,
+        String html,
+      ) async {
+        final reports = <HtmlRenderReport>[];
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(
+          _host(
+            HtmlEmailView(
+              html: html,
+              config: HtmlRenderConfig(
+                overflow: overflow,
+                onRenderReport: reports.add,
+              ),
+            ),
+          ),
+        );
+        return reports.single.wideContent;
+      }
+
+      const wide = [
+        HtmlWideContent(
+          kind: HtmlWideContentKind.block,
+          naturalWidth: 600,
+          availableWidth: 400,
+        ),
+      ];
+      const item = 'style="flex:none;width:300px"';
+      for (final overflow in [
+        HtmlOverflowStrategy.adaptive,
+        HtmlOverflowStrategy.clip,
+      ]) {
+        expect(
+          await wideUnder(
+            overflow,
+            '<div style="display:flex"><div $item>a</div><div $item>b</div>'
+            '</div>',
+          ),
+          wide,
+          reason: 'flex, ${overflow.name}',
+        );
+        expect(
+          await wideUnder(
+            overflow,
+            '<div style="display:grid;grid-template-columns:300px 300px">'
+            '<div>a</div><div>b</div></div>',
+          ),
+          wide,
+          reason: 'grid, ${overflow.name}',
+        );
+      }
+      // What is out of view is an empty item.
+      expect(
+        await wideUnder(
+          HtmlOverflowStrategy.clip,
+          '<div style="display:flex"><div style="flex:none;width:400px">a'
+          '</div><div $item></div></div>',
+        ),
+        isEmpty,
+      );
+    });
+
+    testWidgets('scrollable blocks are listed by what they are', (
+      tester,
+    ) async {
+      final reports = <HtmlRenderReport>[];
+      await tester.pumpWidget(
+        _host(
+          SingleChildScrollView(
+            child: HtmlEmailView(
+              html:
+                  '<table><tr>${'<td>amount</td>' * 12}</tr></table>'
+                  '<pre>${'word ' * 40}</pre>'
+                  '<div style="width:600px">wide</div>',
+              config: HtmlRenderConfig(
+                overflow: HtmlOverflowStrategy.scrollableBlocks,
+                onRenderReport: reports.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        [for (final content in reports.single.wideContent) content.kind],
+        [
+          HtmlWideContentKind.table,
+          HtmlWideContentKind.preformatted,
+          HtmlWideContentKind.block,
+        ],
+      );
+    });
+
+    testWidgets('a table that breaks its words under clip is listed', (
+      tester,
+    ) async {
+      final reports = <HtmlRenderReport>[];
+      await tester.pumpWidget(
+        _host(
+          HtmlEmailView(
+            html:
+                '<table width="900"><tr>${'<td>amount</td>' * 12}</tr></table>',
+            config: HtmlRenderConfig(
+              overflow: HtmlOverflowStrategy.clip,
+              onRenderReport: reports.add,
+            ),
+          ),
+        ),
+      );
+      final content = reports.single.wideContent.single;
+      expect(content.kind, HtmlWideContentKind.table);
+      expect(content.availableWidth, 400);
+      expect(content.naturalWidth, greaterThanOrEqualTo(12 * 6 * 14));
+    });
+
+    testWidgets('the list of wide content is bounded', (tester) async {
+      final reports = <HtmlRenderReport>[];
+      await tester.pumpWidget(
+        _host(
+          SingleChildScrollView(
+            child: HtmlEmailView(
+              html: '<div style="width:600px">wide</div>' * 30,
+              config: HtmlRenderConfig(onRenderReport: reports.add),
+            ),
+          ),
+        ),
+      );
+      expect(
+        reports.single.wideContent,
+        hasLength(HtmlRenderReport.maxWideContent),
+      );
+    });
+
+    testWidgets('a sliver lists the wide content of the chunks it laid out', (
+      tester,
+    ) async {
+      final reports = <HtmlRenderReport>[];
+      await tester.pumpWidget(
+        _host(
+          HtmlEmailScrollView(
+            html:
+                '<p>first</p>${'<p>text</p>' * 200}'
+                '<div style="width:600px">wide</div><p>last</p>',
+            config: HtmlRenderConfig(onRenderReport: reports.add),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(reports.last.chunkCount, greaterThan(100));
+      expect(reports.last.wideContent, isEmpty);
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(reports.last.wideContent, const [
+        HtmlWideContent(
+          kind: HtmlWideContentKind.block,
+          naturalWidth: 600,
+          availableWidth: 400,
+        ),
+      ]);
+      // It stays listed after the chunk scrolled away.
+      position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(reports.last.wideContent, hasLength(1));
+    });
+
     testWidgets('an unbounded width reports the fallback width', (
       tester,
     ) async {
@@ -450,6 +693,19 @@ void main() {
         ),
       ),
     );
+    HtmlRenderReport wide(double width) => HtmlRenderReport(
+      outcome: HtmlRenderOutcome.rendered,
+      wideContent: [
+        HtmlWideContent(
+          kind: HtmlWideContentKind.table,
+          naturalWidth: width,
+          availableWidth: 300,
+        ),
+      ],
+    );
+    expect(wide(500), wide(500));
+    expect(wide(500).hashCode, wide(500).hashCode);
+    expect(wide(500), isNot(wide(501)));
     expect(
       const HtmlRenderTimings(build: Duration(milliseconds: 1)),
       const HtmlRenderTimings(build: Duration(milliseconds: 1)),

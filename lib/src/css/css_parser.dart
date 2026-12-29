@@ -329,6 +329,11 @@ final class _StylesheetBuilder {
   final int? maxRules;
   final CssParseDiagnostics? diagnostics;
   final _rules = <_PendingRule>[];
+
+  // The rules of `::before` and `::after` boxes that decide whether a box
+  // clears floats, by the pseudo-element's name.
+  final _generated = <String, List<_PendingRule>>{};
+  var _generatedClears = false;
   final _fontFaces = <CssFontFaceRule>[];
   List<CssContainerQuery> _containers = const [];
   final _layers = <_Layer>[];
@@ -372,26 +377,35 @@ final class _StylesheetBuilder {
     final conditional = _layers.any(
       (layer) => layer.events.any((event) => event.$2 != null),
     );
+    final layerOrder = conditional
+        ? CssLayerOrder([
+            for (final layer in _layers)
+              [for (final (child, media) in layer.events) (child.id, media)],
+          ])
+        : null;
+    List<CssRule> built(List<_PendingRule> rules) => [
+      for (final rule in rules)
+        CssRule(
+          selector: rule.selector,
+          declarations: rule.declarations,
+          order: rule.order,
+          media: rule.media,
+          containers: rule.containers,
+          layer: rule.layer.rank,
+          layerId: identical(rule.layer, _root) ? -1 : rule.layer.id,
+        ),
+    ];
     return CssStylesheet(
-      [
-        for (final rule in _rules)
-          CssRule(
-            selector: rule.selector,
-            declarations: rule.declarations,
-            order: rule.order,
-            media: rule.media,
-            containers: rule.containers,
-            layer: rule.layer.rank,
-            layerId: identical(rule.layer, _root) ? -1 : rule.layer.id,
-          ),
-      ],
+      built(_rules),
       fontFaces: List.unmodifiable(_fontFaces),
-      layerOrder: conditional
-          ? CssLayerOrder([
-              for (final layer in _layers)
-                [for (final (child, media) in layer.events) (child.id, media)],
-            ])
-          : null,
+      layerOrder: layerOrder,
+      // Only a box that clears floats is laid out: without a `clear` none
+      // of these rules changes anything.
+      generatedBoxes: {
+        if (_generatedClears)
+          for (final MapEntry(:key, :value) in _generated.entries)
+            key: CssStylesheet(built(value), layerOrder: layerOrder),
+      },
     );
   }
 
@@ -440,7 +454,10 @@ final class _StylesheetBuilder {
     if (declarations.isEmpty) return next;
     for (final selector in selectors) {
       // Valid but never matching (`a:hover`, `p::before`): nothing to apply.
-      if (selector.neverMatches) continue;
+      if (selector.neverMatches) {
+        _generatedRule(selector, declarations, media, layer);
+        continue;
+      }
       _rules.add((
         selector: selector,
         declarations: declarations,
@@ -452,6 +469,41 @@ final class _StylesheetBuilder {
       if (full) return end;
     }
     return next;
+  }
+
+  /// Keeps a rule of `::before` or `::after` boxes apart from the rules of
+  /// elements when it has a say in whether the box clears floats (a
+  /// clearfix). Like the others, at most [maxRules] are kept.
+  void _generatedRule(
+    CssSelector selector,
+    CssDecls declarations,
+    CssMediaQuery? media,
+    _Layer layer,
+  ) {
+    final box = selector.generatedBox;
+    if (box == null ||
+        !declarations.values.keys.any(
+          CssStylesheet.generatedBoxProperties.contains,
+        )) {
+      return;
+    }
+    final origin = selector.originating;
+    if (origin == null) return;
+    final rules = _generated[box] ??= [];
+    if (maxRules != null && rules.length >= maxRules!) return;
+    rules.add((
+      selector: origin,
+      declarations: declarations,
+      order: _order++,
+      media: media,
+      containers: _containers,
+      layer: layer,
+    ));
+    final clear = declarations.values['clear'];
+    _generatedClears |=
+        clear != null &&
+        CssValues.wideKeyword(clear) == null &&
+        CssValues.keyword(clear) != 'none';
   }
 
   int _atRule(

@@ -9,6 +9,7 @@ import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import 'css_table/render_css_table.dart' show RenderCssTableCellContent;
 import 'dry_baseline.dart';
+import 'fitting_width.dart' show CssMinContentBox, cssImageWidthIn;
 
 /// The intrinsic sizing keywords (`min-content`, `max-content`,
 /// `fit-content`, `stretch`; see [CssSizingKeyword]) of a box's `width`,
@@ -554,6 +555,24 @@ class CssLooseBlockHeight extends SingleChildRenderObjectWidget {
 }
 
 class _LooseBlockHeight extends RenderProxyBox {
+  /// The box, with those that draw its padding and border around it, is a
+  /// relayout boundary: Flutter would lay out what changed in it (another
+  /// text size, an image) after the message, which looks at the text and the
+  /// wide blocks in it as soon as it is laid out.
+  @override
+  void markNeedsLayout() {
+    super.markNeedsLayout();
+    RenderObject node = this;
+    while (node is RenderBox && node.hasSize && node.constraints.isTight) {
+      final parent = node.parent;
+      if (parent == null) return;
+      parent.markNeedsLayout();
+      // The message itself: it may be building the content right now.
+      if (parent is RenderObjectWithLayoutCallbackMixin) return;
+      node = parent;
+    }
+  }
+
   static BoxConstraints _loose(BoxConstraints constraints) =>
       constraints.copyWith(minHeight: 0, maxHeight: double.infinity);
 
@@ -578,6 +597,41 @@ class _LooseBlockHeight extends RenderProxyBox {
   @override
   Rect get paintBounds =>
       super.paintBounds.expandToInclude(child?.paintBounds ?? Rect.zero);
+}
+
+/// An auto-width inline-block around block-level content: like
+/// [IntrinsicWidth] as wide as its content asks for, up to the width it is
+/// offered. Its min-content width is its content's, so a table around it
+/// narrows until the content wraps, instead of taking the content's
+/// max-content width as the least it needs.
+class CssShrinkToFit extends IntrinsicWidth {
+  /// Shrinks the box to [child].
+  const CssShrinkToFit({super.key, super.child});
+
+  @override
+  RenderIntrinsicWidth createRenderObject(BuildContext context) =>
+      _RenderCssShrinkToFit();
+}
+
+class _RenderCssShrinkToFit extends RenderIntrinsicWidth
+    implements CssMinContentBox {
+  @override
+  double get minContentWidth => getMinIntrinsicWidth(double.infinity);
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final child = this.child;
+    if (child == null) return 0;
+    return cssDryMemo(
+      this,
+      #minContent,
+      height,
+      () => math.min(
+        child.getMaxIntrinsicWidth(height),
+        math.max(child.getMinIntrinsicWidth(height), cssImageWidthIn(child)),
+      ),
+    );
+  }
 }
 
 /// Sizes [child], a box whose width has intrinsic sizing keywords

@@ -1,5 +1,71 @@
 # Changelog
 
+## Unreleased
+
+Behavior changes:
+
+- Add `HtmlOverflowStrategy.adaptive` and make it the default. Messages reflow
+  to the width of the view, words and amounts in tables stay whole, and a
+  table, `<pre>` line, or fixed-width block that still does not fit scrolls
+  sideways on its own. A table's `min-width` gives way to the view, and
+  pictures in narrowed tables stay recognizable. Columns that do not fit start
+  outside the view: `HtmlRenderReport.wideContent` tells the host where to show
+  a hint. Set `HtmlOverflowStrategy.clip` for the previous behavior.
+- Place blocks as browsers do: CSS `text-align` no longer moves fixed-width
+  blocks, blocks with only a `max-width` start at the edge of their container,
+  and `<center>` and `align` center blocks of any width.
+- Keep forwarded messages visible when quote folding is on, and keep answers
+  written between or below quoted text visible and in previews. Set the new
+  `messageSubject` on `HtmlQuotedTextConfig` and `HtmlAnalysisOptions` to tell
+  Outlook replies and forwards apart. A custom detector whose markup does not
+  tell them apart sets `HtmlSectionMatch.isAmbiguous`.
+- Start another message shown in the same `HtmlEmailScrollView` at the top and
+  clear the selection.
+- Scale text in inline buttons, badges, superscripts, and inline-block columns
+  once with the system text size. CSS lengths inside them keep their size.
+
+Fixes:
+
+- Show the whole first line of Word and Outlook list items (negative
+  `text-indent`), which lost its last characters.
+- Keep floated text and images visible when they reach below their block, and
+  support `::before`/`::after` clearfix rules.
+- Keep the reader's paragraph in place when a message is built again or its
+  images load, and keep `initialScrollOffset`, `jumpTo`, and offsets restored
+  from `PageStorage`.
+- Keep content that is scrolled sideways from overwriting the scroll offset
+  stored under the host's `PageStorageKey`.
+- Wrap Foundation for Emails menus and other inline-blocks in tables on narrow
+  screens. The table around them could become as wide as their unwrapped
+  content and cut off the message. A table whose cells are all
+  `display: inline-block` is as wide as its content.
+- Keep text above a floated table, picture, or box that is too wide to fit
+  beside it. The text moved below the float.
+- Show text with a font size of its own in a `font-size: 0` block, such as the
+  names beside the icons of a social row.
+- Paint `background-clip: text` headings, which disappeared, and support
+  `-webkit-text-fill-color`. `HtmlStyle.textColor` gives custom handlers the
+  color text is drawn in.
+- Draw the background and border of an inline element that wraps line by line,
+  not as one block over the text beside it.
+- Fix previews and `plainTextWithoutQuotes` on the web, which kept the quoted
+  history.
+- Find signatures when a plain-text message is analyzed, and report its quotes
+  as those of `HtmlQuoteDetector.plainText`.
+- Report content that does not fit in `HtmlRenderReport.wideContent`.
+
+Security and limits:
+
+- Lay out nested CSS grids and clean inline SVG, `srcset`, and other hostile
+  markup in linear time, so a small message can no longer freeze the reader.
+- Limit the memory images need: add
+  `DefaultHtmlImageResolver.maxSourceImagePixels` (64 megapixels by default)
+  and show the first frame of animations above the decoded limits. A subclass
+  that overrides `copyWith` has to add the parameter.
+- `HtmlSanitizer.forSerialization()` removes comments and replaces
+  `<noscript>` with its sanitized content, so escaped text can no longer come
+  back as markup. SVG addresses written with CSS escapes are removed.
+
 ## 0.1.2
 
 - Preserve fixed-width email content inside narrow containers, including

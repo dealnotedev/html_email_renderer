@@ -15,6 +15,7 @@ class HtmlAnalysisOptions {
     this.plainText = const HtmlPlainTextOptions(),
     this.quoteDetectors = HtmlQuoteDetector.defaults,
     this.signatureDetectors = HtmlSignatureDetector.defaults,
+    this.messageSubject,
     this.trackerHosts = const {},
     this.previewLength = 200,
     this.maxResources = 5000,
@@ -37,10 +38,26 @@ class HtmlAnalysisOptions {
 
   /// The detectors of quoted history and forwarded messages, asked in
   /// order.
+  ///
+  /// A `parsePlainTextEmail` document brings its exact sections instead:
+  /// its quotes and forwards are those of [HtmlQuoteDetector.plainText] and
+  /// its signatures those of [HtmlSignatureDetector.sigDash], when the
+  /// detector is in its list. Other detectors are not asked about it.
   final List<HtmlQuoteDetector> quoteDetectors;
 
   /// The signature detectors, asked in order after [quoteDetectors].
   final List<HtmlSignatureDetector> signatureDetectors;
+
+  /// The subject of the analysed message, decoded. Null when it is not
+  /// known.
+  ///
+  /// Outlook marks a reply and a forward alike, and the header it writes has
+  /// the subject of the quoted message. The prefix of this one (`FW:`,
+  /// `Re:` and their translations) tells them apart; without a subject, or
+  /// without a prefix, the text above the quoted message does (the rule is
+  /// on [detectHtmlSections]). Give `HtmlQuotedTextConfig.messageSubject`
+  /// the same value, so a view agrees with the analysis.
+  final String? messageSubject;
 
   /// The host's own list of tracker domains (ASCII or Unicode; a domain
   /// also matches its subdomains). No list ships with the package.
@@ -62,13 +79,16 @@ class HtmlAnalysisOptions {
   /// `HtmlEmailAnalysis.unsupportedFeatures` (the stylesheet is always).
   final bool inlineCssDiagnostics;
 
-  /// A copy with the given fields replaced.
+  /// A copy with the given fields replaced. Set [clearMessageSubject] to
+  /// reset [messageSubject] to null.
   HtmlAnalysisOptions copyWith({
     double? width,
     Brightness? colorScheme,
     HtmlPlainTextOptions? plainText,
     List<HtmlQuoteDetector>? quoteDetectors,
     List<HtmlSignatureDetector>? signatureDetectors,
+    String? messageSubject,
+    bool clearMessageSubject = false,
     Set<String>? trackerHosts,
     int? previewLength,
     int? maxResources,
@@ -80,6 +100,9 @@ class HtmlAnalysisOptions {
     plainText: plainText ?? this.plainText,
     quoteDetectors: quoteDetectors ?? this.quoteDetectors,
     signatureDetectors: signatureDetectors ?? this.signatureDetectors,
+    messageSubject: clearMessageSubject
+        ? null
+        : messageSubject ?? this.messageSubject,
     trackerHosts: trackerHosts ?? this.trackerHosts,
     previewLength: previewLength ?? this.previewLength,
     maxResources: maxResources ?? this.maxResources,
@@ -95,6 +118,7 @@ class HtmlAnalysisOptions {
       other.plainText == plainText &&
       listEquals(other.quoteDetectors, quoteDetectors) &&
       listEquals(other.signatureDetectors, signatureDetectors) &&
+      other.messageSubject == messageSubject &&
       setEquals(other.trackerHosts, trackerHosts) &&
       other.previewLength == previewLength &&
       other.maxResources == maxResources &&
@@ -108,6 +132,7 @@ class HtmlAnalysisOptions {
     plainText,
     Object.hashAll(quoteDetectors),
     Object.hashAll(signatureDetectors),
+    messageSubject,
     Object.hashAllUnordered(trackerHosts),
     previewLength,
     maxResources,

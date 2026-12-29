@@ -11,6 +11,7 @@ import '../html_render_context.dart';
 import '../layout/css_table/column_widths.dart';
 import '../layout/dry_baseline.dart';
 import '../layout/float_flow.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/layout_nesting.dart';
 import '../layout/vertical_align_box.dart';
 
@@ -155,8 +156,14 @@ class TableHandler extends HtmlElementHandler {
     HtmlRenderContext context,
     String tag,
   ) {
+    final cell = tag == 'td' || tag == 'th';
+    if (cell) {
+      // The box below has the cell's background colour only.
+      final contexts = context.builder.session.contexts;
+      context = contexts.withSolidText(element, context);
+    }
     final style = context.style;
-    if (tag == 'td' || tag == 'th') {
+    if (cell) {
       return BlockResult(
         context.builder.decorate(
           context.flow(context.buildChildren(element)),
@@ -194,7 +201,8 @@ class TableHandler extends HtmlElementHandler {
     // An inline-level table (`display:inline-table`/`inline-block`) flows
     // in line with its siblings, e.g. a row of social-icon tables. A
     // `width:100%` inline-block table is meant to fill its container (a
-    // full-width divider rule), so it stays block-level.
+    // full-width divider rule), so it stays block-level unless its
+    // `max-width` leaves room to align it in the line.
     final w = style.width;
     final fillsWidth =
         w != null && w.unit == CssLengthUnit.percent && w.value >= 100;
@@ -219,8 +227,15 @@ class TableHandler extends HtmlElementHandler {
         : legacyAlignFloating
         ? legacyAlignSide
         : null;
+    final maxWidth = style.maxWidth;
+    final capped =
+        maxWidth != null &&
+        !maxWidth.isAuto &&
+        !maxWidth.hasPercentage &&
+        style.float == null &&
+        legacyAlignSide == null;
     final inline =
-        !fillsWidth &&
+        (!fillsWidth || capped) &&
         (style.display == CssDisplay.inlineBlock ||
             style.display == CssDisplay.inline);
     // Content a table cannot place in its grid (text or elements that are
@@ -242,6 +257,7 @@ class TableHandler extends HtmlElementHandler {
       percentHeightPx: _structuralPercentHeight(element, context),
     );
     final box = tables.tableBoxStyle(style, includeBorders: !grid.collapsed);
+    Widget scrollable(Widget table) => tables.scrollable(table, grid, style);
     if (floatSide != null) {
       return [
         ...fostered,
@@ -254,7 +270,7 @@ class TableHandler extends HtmlElementHandler {
                   ? Alignment.topRight
                   : Alignment.topLeft,
               heightFactor: 1,
-              child: context.builder.decorate(grid.widget, box),
+              child: scrollable(context.builder.decorate(grid.widget, box)),
             ),
           ),
           legacyPercentColumn ? w.value : _floatColumnPercent(element, context),
@@ -279,8 +295,10 @@ class TableHandler extends HtmlElementHandler {
                 ? PlaceholderAlignment.bottom
                 : PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: CssInlineBaseline(
-              child: context.builder.decorate(grid.widget, box),
+            child: SelfScaledInlineBox(
+              child: CssInlineBaseline(
+                child: scrollable(context.builder.decorate(grid.widget, box)),
+              ),
             ),
           ),
         ),
@@ -291,7 +309,7 @@ class TableHandler extends HtmlElementHandler {
     final collapsible = context.decorateBlock(grid.widget, box: box);
     // A table does not overlap floats: beside one only when it fits.
     final positioned = avoidingFloats(
-      _position(collapsible.box, element, context),
+      _position(scrollable(collapsible.box), element, context),
       style,
       context.config.baseFontSize,
     );
@@ -343,51 +361,23 @@ class TableHandler extends HtmlElementHandler {
   }
 
   /// Places a table that is narrower than its container, as browsers do:
-  /// by its `align="center"` or auto margins, else by the HTML `align` of its
-  /// parent cell or block (`<td align="center">`, `<div align="right">`:
-  /// `text-align:-webkit-center` in browsers, which also moves block
-  /// children), else at the start of the line in the table's direction. CSS
-  /// `text-align` aligns the table's inline content, not the table.
+  /// by its own `align`, else like any block ([BoxDecorator.blockAlignment]):
+  /// by its auto margins, the legacy alignment of its container (`<td
+  /// align="center">`, `<div align="right">`, also through plain wrappers),
+  /// or at the start of the line. CSS `text-align` aligns the table's inline
+  /// content, not the table.
   Widget _position(
     Widget table,
     dom.Element element,
     HtmlRenderContext context,
   ) {
-    final style = context.style;
-    final parent = element.parent;
-    final parentAlign = _containerAlign(parent, context);
-    final tableAlign = (element.attributes['align'] ?? '').toLowerCase();
-    bool isCenter(String align) => align == 'center' || align == 'middle';
-    final blockAlign = style.blockAlign;
-    final tables = _tables(context);
-    // Auto margins place the table whatever its container's alignment
-    // (Chrome applies `-webkit-center` and friends only to a child without
-    // auto margins).
-    final autoMargins = CssTableLayout.autoMarginAlignment(style);
-    final AlignmentGeometry alignment;
-    if (tableAlign == 'right') {
-      alignment = Alignment.topRight;
-    } else if (tableAlign == 'left') {
-      alignment = Alignment.topLeft;
-    } else if (isCenter(tableAlign)) {
-      alignment = Alignment.topCenter;
-    } else if (autoMargins != null) {
-      alignment = autoMargins;
-    } else if (isCenter(parentAlign) || blockAlign == TextAlign.center) {
-      alignment = Alignment.topCenter;
-    } else if (parentAlign == 'right' || blockAlign == TextAlign.right) {
-      alignment = Alignment.topRight;
-    } else if (parentAlign == 'left' || blockAlign == TextAlign.left) {
-      alignment = Alignment.topLeft;
-    } else if (_insideCenter(element)) {
-      alignment = Alignment.topCenter;
-    } else {
-      // The start of the line in its container's direction.
-      alignment =
-          tables.containerDirectionOf(element, style) == TextDirection.rtl
-          ? Alignment.topRight
-          : Alignment.topLeft;
-    }
+    final alignment = switch ((element.attributes['align'] ?? '')
+        .toLowerCase()) {
+      'center' || 'middle' => Alignment.topCenter,
+      'right' => Alignment.topRight,
+      'left' => Alignment.topLeft,
+      _ => context.builder.session.boxes.blockAlignment(context.style),
+    };
     // In block flow the box is as wide as its container and positions the
     // table in it. Offered a loose width (inside an auto-width inline-block,
     // which shrinks to fit its content) it is as wide as the table.
@@ -397,69 +387,6 @@ class TableHandler extends HtmlElementHandler {
       heightFactor: 1,
       child: table,
     );
-  }
-
-  /// Whether the nearest block-level ancestor that aligns its content is a
-  /// `<center>` (`text-align:-webkit-center`), looking no further than the
-  /// enclosing table cell.
-  /// The legacy `align` that positions a table in [parent]: the
-  /// parent's own `align`, or for a cell without one (and without an
-  /// author `text-align`), its row's or row group's: Chrome maps `align`
-  /// on `tr`, `tbody`, `thead` and `tfoot` to `text-align:
-  /// -webkit-center` (and `-webkit-left`/`-webkit-right`), which the cells
-  /// inherit and which places their child tables.
-  ///
-  /// The alignment inherits like `text-align`: through block wrappers
-  /// without an `align` or author `text-align` of their own (`<td
-  /// align="center"><div><table width="300">` centres the table).
-  static String _containerAlign(
-    dom.Element? parent,
-    HtmlRenderContext context,
-  ) {
-    for (var node = parent; node != null; node = node.parent) {
-      final own = node.attributes['align'];
-      if (own != null) return own.trim().toLowerCase();
-      final tag = (node.localName ?? '').toLowerCase();
-      if (const {'table', 'center', 'body', 'html'}.contains(tag)) return '';
-      if (context.builder.computedDeclarationsFor(node)['text-align'] != null) {
-        return '';
-      }
-      if (tag == 'td' || tag == 'th') return _rowAlign(node, context);
-    }
-    return '';
-  }
-
-  /// The `align` of the row or row group of [cell], a cell without an
-  /// `align` or author `text-align` of its own.
-  static String _rowAlign(dom.Element cell, HtmlRenderContext context) {
-    for (var node = cell.parent; node != null; node = node.parent) {
-      final name = (node.localName ?? '').toLowerCase();
-      if (name == 'table') break;
-      if (name != 'tr' &&
-          name != 'tbody' &&
-          name != 'thead' &&
-          name != 'tfoot') {
-        continue;
-      }
-      if (context.builder.computedDeclarationsFor(node)['text-align'] != null) {
-        return '';
-      }
-      final align = node.attributes['align'];
-      if (align != null) return align.trim().toLowerCase();
-    }
-    return '';
-  }
-
-  static bool _insideCenter(dom.Element element) {
-    for (var node = element.parent; node != null; node = node.parent) {
-      final tag = node.localName;
-      if (tag == 'center') return true;
-      if (tag == 'td' || tag == 'th' || tag == 'table' || tag == 'body') {
-        return false;
-      }
-      if (node.attributes.containsKey('align')) return false;
-    }
-    return false;
   }
 
   /// The px width a floated table asks for: its own width, else its first

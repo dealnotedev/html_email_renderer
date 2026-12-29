@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import 'support/perf.dart';
 import 'support/perf_budget.dart';
 
 /// Every element below `<body>`, in document order.
@@ -220,6 +221,20 @@ li:empty { color: red }
       containsPair('margin-top', '59px'),
     );
   }, tags: [perfTag]);
+
+  test('a long class attribute is read in linear time', () {
+    final sheet = CssParser.parseStylesheet(
+      '.k1.k7999 { color: red } .missing { color: blue }',
+    );
+    expectLinearTime('distinct classes', 8000, (n) {
+      final classes = [for (var i = 0; i < n; i++) 'k$i', 'k1'].join(' ');
+      final document = html_parser.parse('<p class="$classes">x</p>');
+      expect(
+        sheet.declarationsFor(document.querySelector('p')!, 600).values,
+        containsPair('color', 'red'),
+      );
+    });
+  });
 
   group('dark-scheme styles', () {
     final document = _deep(300);

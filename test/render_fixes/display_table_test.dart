@@ -37,12 +37,11 @@ void main() {
     expect(rects[1].left, closeTo(box.left, 1));
   });
 
-  testWidgets('display:table row follows the box alignment, not always center', (
-    tester,
-  ) async {
+  testWidgets('display:table blocks follow the legacy alignment, not the '
+      'text-align', (tester) async {
     const png = kEncodedPixelPnged357;
-    String html(String style) =>
-        '<div style="display:table;width:100%;$style">'
+    String html(String style, [String attributes = '']) =>
+        '<div $attributes style="display:table;width:100%;$style">'
         '<div style="width:40px"><img width="40" src="$png"></div>'
         '<div style="width:40px"><img width="40" src="$png"></div>'
         '</div>';
@@ -52,13 +51,18 @@ void main() {
     await tester.pumpWidget(renderFixHost(html(''), width: 400));
     final defaultLeft = tester.getRect(find.byType(Image).first).left;
 
-    // text-align:center clusters them in the middle, pushing the first icon in.
+    // text-align:center aligns inline content only: Chrome keeps the 40px
+    // blocks there.
     await tester.pumpWidget(
       renderFixHost(html('text-align:center'), width: 400),
     );
-    final centeredLeft = tester.getRect(find.byType(Image).first).left;
+    expect(tester.getRect(find.byType(Image).first).left, defaultLeft);
 
-    expect(centeredLeft, greaterThan(defaultLeft + 50));
+    // The `align` attribute places them too: at (400 - 40) / 2.
+    await tester.pumpWidget(
+      renderFixHost(html('', 'align="center"'), width: 400),
+    );
+    expect(tester.getRect(find.byType(Image).first).left, defaultLeft + 180);
   });
 
   testWidgets('display:table distributes percent-width cells across the width', (

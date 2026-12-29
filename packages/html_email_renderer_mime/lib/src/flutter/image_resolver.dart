@@ -23,6 +23,7 @@ class MimeEmailImageResolver extends DefaultHtmlImageResolver {
     super.maxRemoteImageBytes,
     super.maxDecodedImageDimension,
     super.maxDecodedImagePixels,
+    super.maxSourceImagePixels,
     super.decodeAtLayoutSize,
   });
 
@@ -91,6 +92,7 @@ class MimeEmailImageResolver extends DefaultHtmlImageResolver {
     int? maxRemoteImageBytes,
     int? maxDecodedImageDimension,
     int? maxDecodedImagePixels,
+    int? maxSourceImagePixels,
     bool? decodeAtLayoutSize,
   }) => MimeEmailImageResolver(
     contentIds: contentIds,
@@ -109,6 +111,7 @@ class MimeEmailImageResolver extends DefaultHtmlImageResolver {
     maxDecodedImageDimension:
         maxDecodedImageDimension ?? this.maxDecodedImageDimension,
     maxDecodedImagePixels: maxDecodedImagePixels ?? this.maxDecodedImagePixels,
+    maxSourceImagePixels: maxSourceImagePixels ?? this.maxSourceImagePixels,
     decodeAtLayoutSize: decodeAtLayoutSize ?? this.decodeAtLayoutSize,
   );
 
@@ -224,6 +227,7 @@ extension MimeEmailImages on MimeEmail {
     int maxRemoteImageBytes = 8 * 1024 * 1024,
     int maxDecodedImageDimension = 8192,
     int maxDecodedImagePixels = 16 * 1024 * 1024,
+    int maxSourceImagePixels = 64 * 1024 * 1024,
     bool decodeAtLayoutSize = true,
   }) {
     final index = _indexes[this] ??= _InlineIndex(this);
@@ -241,6 +245,7 @@ extension MimeEmailImages on MimeEmail {
       maxRemoteImageBytes: maxRemoteImageBytes,
       maxDecodedImageDimension: maxDecodedImageDimension,
       maxDecodedImagePixels: maxDecodedImagePixels,
+      maxSourceImagePixels: maxSourceImagePixels,
       decodeAtLayoutSize: decodeAtLayoutSize,
     );
   }

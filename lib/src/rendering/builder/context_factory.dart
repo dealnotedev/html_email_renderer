@@ -1,6 +1,7 @@
 import 'package:html/dom.dart' as dom;
 
 import '../../css/html_style.dart';
+import '../../css/text_background.dart';
 import '../html_render_context.dart';
 import 'build_session.dart';
 
@@ -42,12 +43,36 @@ class ContextFactory {
     dom.Element? element,
     HtmlStyle style, {
     bool formattingRoot = false,
-  }) => create(
-    element,
-    style: style,
-    childInherited: style.inheritedOnly(),
-    formattingRoot: formattingRoot,
-  );
+  }) {
+    // Past the box budget no box paints the background its text shows.
+    if (element != null &&
+        CssTextBackground.of(style) != null &&
+        !session.canNestBox) {
+      style = _solidText(element, style);
+    }
+    return create(
+      element,
+      style: style,
+      childInherited: style.inheritedOnly(),
+      formattingRoot: formattingRoot,
+    );
+  }
+
+  /// [context], the context of [element], with the transparent text in a
+  /// solid colour of the background that `background-clip: text` paints
+  /// through it, for an element built without the box that would paint it.
+  /// A context without such a background is returned as it is.
+  HtmlRenderContext withSolidText(
+    dom.Element element,
+    HtmlRenderContext context,
+  ) => CssTextBackground.of(context.style) == null
+      ? context
+      : withStyle(element, _solidText(element, context.style));
+
+  HtmlStyle _solidText(dom.Element element, HtmlStyle style) =>
+      CssTextBackground.of(
+        style,
+      )!.solid(style, backdrop: session.resolver.backdropOf(element));
 
   /// Resolves [element]'s style against [inherited] and returns a fresh
   /// render context for it.

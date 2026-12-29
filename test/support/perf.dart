@@ -85,3 +85,35 @@ void expectScalesLinearly(
     reason: '${small.key} ${small.median} → ${large.key} ${large.median}',
   );
 }
+
+/// Checks that the time [run] takes grows about linearly with the size of
+/// its input: at twice [size] at most three times the time, or within
+/// [floor] (a run that short proves no super-linear step at these sizes when
+/// [size] is chosen so that one would take several times as long).
+void expectLinearTime(
+  String label,
+  int size,
+  void Function(int size) run, {
+  Duration floor = const Duration(milliseconds: 60),
+}) {
+  final enough = perfBudget(floor);
+  Duration best(int size) {
+    var result = const Duration(days: 1);
+    for (var i = 0; i < 3 && result > enough; i++) {
+      final watch = Stopwatch()..start();
+      run(size);
+      watch.stop();
+      if (watch.elapsed < result) result = watch.elapsed;
+    }
+    return result;
+  }
+
+  final large = best(size * 2);
+  if (large <= enough) return;
+  final small = best(size);
+  expect(
+    large,
+    lessThan(small * 3),
+    reason: '$label: $size in $small, ${size * 2} in $large',
+  );
+}

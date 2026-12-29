@@ -41,6 +41,7 @@ void main() {
       const DefaultHtmlImageResolver(maxRemoteImageBytes: 10),
       const DefaultHtmlImageResolver(maxDecodedImageDimension: 10),
       const DefaultHtmlImageResolver(maxDecodedImagePixels: 10),
+      const DefaultHtmlImageResolver(maxSourceImagePixels: 10),
       const DefaultHtmlImageResolver(decodeAtLayoutSize: false),
       const _CustomResolver(),
     ];

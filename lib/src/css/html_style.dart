@@ -482,6 +482,9 @@ class HtmlStyle {
   const HtmlStyle({
     this.resets = const {},
     this.color,
+    this.textFillColor,
+    this.textShowsBackground,
+    this.solidTextColor,
     this.backgroundColor,
     this.backgroundImage,
     this.backgroundPositionX,
@@ -570,6 +573,23 @@ class HtmlStyle {
   /// Explicit CSS resets. Null fields alone mean "not specified" in merge().
   final Set<String> resets;
   final Color? color;
+
+  /// The computed `-webkit-text-fill-color` (inherited): the colour the
+  /// glyphs are filled with instead of [color], or null for `currentcolor`
+  /// ([color]). See [textColor].
+  final Color? textFillColor;
+
+  /// Whether the background of the element or of an ancestor is painted
+  /// through its text (`background-clip: text`; inherited), so transparent
+  /// text is not invisible ([hasInvisibleTextColor]).
+  @internal
+  final bool? textShowsBackground;
+
+  /// The colour that transparent text takes (inherited), because the
+  /// background it would show ([textShowsBackground]) is not painted
+  /// through it; null or transparent for none.
+  @internal
+  final Color? solidTextColor;
   final double? fontSize; // resolved to logical px during cascade
   final FontWeight? fontWeight;
   final FontStyle? fontStyle;
@@ -606,7 +626,7 @@ class HtmlStyle {
   final TextDecoration? textDecoration;
 
   /// This element's own `text-decoration-color`; null for `currentcolor`
-  /// (the element's [color]).
+  /// (the element's [textColor]).
   final Color? textDecorationColor;
 
   /// This element's own `text-decoration-style`; null for `solid`.
@@ -686,7 +706,9 @@ class HtmlStyle {
   final CssUnicodeBidi? unicodeBidi;
 
   // --- Non-inherited (box) properties ---
-  /// Box placement from the immediate parent cell's HTML `align` hint.
+  /// Box placement from the legacy alignment of the container (`<center>`,
+  /// the HTML `align` hint of a block or cell); [TextAlign.start] for a box
+  /// its container places at the start edge whatever its alignment.
   /// Independent of this element's text-align and deliberately not inherited.
   final TextAlign? blockAlign;
   final Color? backgroundColor;
@@ -775,6 +797,15 @@ class HtmlStyle {
   final bool? borderCollapse; // border-collapse: collapse
   final CssBoxSizing? boxSizing;
 
+  /// The colour text is drawn in: [textFillColor], or [color].
+  Color? get textColor => textFillColor ?? color;
+
+  /// Whether text is fully transparent, with no background painted through
+  /// it.
+  @internal
+  bool get hasInvisibleTextColor =>
+      (textColor?.a ?? 1) == 0 && textShowsBackground != true;
+
   bool get preservesWhitespace =>
       whiteSpace == CssWhiteSpace.pre || whiteSpace == CssWhiteSpace.preWrap;
   bool get preservesNewlines =>
@@ -830,6 +861,9 @@ class HtmlStyle {
       if (resets.contains('lang')) 'lang',
     },
     color: color,
+    textFillColor: textFillColor,
+    textShowsBackground: textShowsBackground,
+    solidTextColor: solidTextColor,
     fontSize: fontSize,
     fontWeight: fontWeight,
     fontStyle: fontStyle,
@@ -881,13 +915,13 @@ class HtmlStyle {
   }
 
   /// This element's own decoration as an [HtmlTextDecoration] (its colour
-  /// defaulting to [color]), or null when it draws none.
+  /// defaulting to [textColor]), or null when it draws none.
   HtmlTextDecoration? get ownDecoration {
     final line = textDecoration;
     if (line == null || line == TextDecoration.none) return null;
     return HtmlTextDecoration(
       line: line,
-      color: textDecorationColor ?? color,
+      color: textDecorationColor ?? textColor,
       style: textDecorationStyle ?? TextDecorationStyle.solid,
       thickness: textDecorationThickness,
       underlineOffset: textUnderlineOffset,
@@ -931,6 +965,7 @@ class HtmlStyle {
     );
     specified('letter-spacing', other.letterSpacing != null);
     specified('lang', other.locale != null);
+    specified('-webkit-text-fill-color', other.textFillColor != null);
     specified('text-decoration', other.propagatedDecorations != null);
     specified('text-decoration-color', other.textDecorationColor != null);
     specified('text-decoration-style', other.textDecorationStyle != null);
@@ -942,6 +977,11 @@ class HtmlStyle {
     return HtmlStyle(
       resets: mergedResets,
       color: other.color ?? color,
+      textFillColor: other.resets.contains('-webkit-text-fill-color')
+          ? null
+          : other.textFillColor ?? textFillColor,
+      textShowsBackground: other.textShowsBackground ?? textShowsBackground,
+      solidTextColor: other.solidTextColor ?? solidTextColor,
       backgroundColor: other.resets.contains('background-color')
           ? null
           : other.backgroundColor ?? backgroundColor,
@@ -1091,7 +1131,7 @@ class HtmlStyle {
       // second time from Flutter would reintroduce theme height/letter spacing
       // after CSS explicitly reset them to normal.
       inherit: false,
-      color: visibilityHidden == true ? const Color(0x00000000) : color,
+      color: visibilityHidden == true ? const Color(0x00000000) : textColor,
       backgroundColor: visibilityHidden == true
           ? const Color(0x00000000)
           : backgroundColor,
@@ -1113,7 +1153,7 @@ class HtmlStyle {
             ]),
       decorationColor: hidden
           ? const Color(0x00000000)
-          : innermost?.color ?? (innermost == null ? null : color),
+          : innermost?.color ?? (innermost == null ? null : textColor),
       decorationStyle: innermost?.style,
       // Flutter scales the font's own stroke; Skia falls back to a stroke
       // of fontSize / 14 for fonts without underline metrics.
@@ -1267,6 +1307,9 @@ final class _InheritedKey {
     : _values = [
         (s.resets.toList()..sort()).join(','),
         s.color,
+        s.textFillColor,
+        s.textShowsBackground,
+        s.solidTextColor,
         s.fontSize,
         s.fontWeight,
         s.fontStyle,

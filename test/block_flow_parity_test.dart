@@ -245,6 +245,88 @@ void main() {
       expect(_rect(tester, 'Foxtrot').top, _rect(tester, 'Echo').top);
     });
 
+    testWidgets('columns run from the right in a right-to-left grid', (
+      tester,
+    ) async {
+      // Chrome: Alpha in [300,0,100], Bravo in [0,0,280], Charlie under
+      // Alpha, each line at the right edge of its column.
+      await _pump(
+        tester,
+        '<div dir="rtl" style="display:grid;grid-template-columns:100px 1fr;'
+        'column-gap:20px"><div>Alpha</div><div>Bravo</div><div>Charlie</div>'
+        '</div>',
+      );
+      expect(_rect(tester, 'Alpha').topRight, const Offset(400, 0));
+      expect(_rect(tester, 'Bravo').topRight, const Offset(280, 0));
+      expect(_rect(tester, 'Charlie').topRight, const Offset(400, 20));
+    });
+
+    testWidgets('items stretch to their row and percentage heights fill it', (
+      tester,
+    ) async {
+      // Chrome: the row is 60px tall, the filled block too.
+      await _pump(
+        tester,
+        '<div style="display:grid;grid-template-columns:1fr 1fr">'
+        '<div style="background:#eeeeee"><div style="height:100%;'
+        'background:#dddddd">Alpha</div></div><div>One<br>Two<br>Three</div>'
+        '<div>Bravo</div></div>',
+      );
+      for (final color in const [Color(0xffeeeeee), Color(0xffdddddd)]) {
+        final box = tester
+            .widgetList<Container>(find.byType(Container))
+            .where(
+              (container) =>
+                  container.decoration is BoxDecoration &&
+                  (container.decoration! as BoxDecoration).color == color,
+            )
+            .single;
+        final size = tester.getSize(find.byWidget(box));
+        expect(size.width, 200);
+        expect(size.height, closeTo(60, 0.01));
+      }
+      expect(_rect(tester, 'Bravo').top, closeTo(60, 0.01));
+    });
+
+    testWidgets('content reaching out of its item takes the tap', (
+      tester,
+    ) async {
+      final taps = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 400,
+                child: HtmlEmailView(
+                  html:
+                      '<div style="display:grid;grid-template-columns:200px '
+                      '200px;line-height:20px"><div><p style="margin:0">Alpha'
+                      '</p></div><div>Side<br>Side</div>'
+                      '<div><div style="margin:-15px 0 0"><a '
+                      'href="https://example.com/up">Bravo</a></div></div>'
+                      '<a href="https://example.com/next">Charlie</a></div>',
+                  config: HtmlRenderConfig(
+                    selection: const HtmlSelectionConfig(enabled: false),
+                    links: HtmlLinkCallbacks(
+                      onTap: (link) => taps.add(link.uri!.path),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      // The row starts at 40, Bravo 15px above it.
+      expect(_rect(tester, 'Charlie').top, 40);
+      expect(_rect(tester, 'Bravo').top, 25);
+      await tester.tapAt(const Offset(210, 50));
+      await tester.tapAt(const Offset(10, 30));
+      expect(taps, ['/next', '/up']);
+    });
+
     testWidgets('a grid it cannot place stacks its items', (tester) async {
       for (final html in [
         '<div style="display:grid;grid-template-columns:1fr 1fr">'

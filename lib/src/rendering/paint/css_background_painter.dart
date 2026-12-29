@@ -165,7 +165,8 @@ CssLayerTiling? cssLayerTiling(
 
 /// Paints [layer] clipped to [paintingArea], positioned in
 /// [positioningArea]: [gradient] or [image] (at [imageScale] image pixels
-/// per logical pixel).
+/// per logical pixel). A layer clipped to the text is painted on the whole
+/// area: the caller masks it (`paintThroughMask`).
 void paintCssBackgroundLayer(
   Canvas canvas,
   CssBackgroundLayer layer, {
@@ -175,7 +176,6 @@ void paintCssBackgroundLayer(
   ui.Image? image,
   double imageScale = 1,
 }) {
-  if (layer.clip == CssBackgroundBox.text) return;
   final paint = paintingArea.outerRect;
   if (paint.isEmpty) return;
   final Size? intrinsic;

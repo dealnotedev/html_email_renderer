@@ -1,12 +1,13 @@
 import 'dart:math' as math;
-import 'dart:ui' show BoxHeightStyle;
+import 'dart:ui' as ui show BoxHeightStyle, ParagraphBuilder;
 
 import 'package:flutter/gestures.dart' show HitTestTarget;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../css/css_length.dart';
-import '../text_wrapping.dart';
+import '../html_build_result.dart' show InlineSpacerSpan;
+import 'inline_text_scale.dart';
 
 /// Resolves a `text-indent` [length] against the block's content [width]
 /// (percentages; an unbounded width counts as zero, as for the intrinsic
@@ -17,47 +18,87 @@ double resolveTextIndent(CssLength length, double width) {
   return px != null && px.isFinite ? px : 0;
 }
 
-/// The space a positive `text-indent` takes at the start of the first
-/// line: an inline box as wide as [length], a percentage of the
-/// paragraph's width resolved during layout.
+/// The space `text-indent` takes at the start of the first line: an inline
+/// box as wide as [length], a percentage of the paragraph's width resolved
+/// during layout. For a negative length ([TextIndentOverhangSpan]) it is as
+/// large as the overhang.
 class TextIndentSpacer extends LeafRenderObjectWidget {
   /// Creates the indentation of [length].
-  const TextIndentSpacer({super.key, required this.length});
+  const TextIndentSpacer({
+    super.key,
+    required this.length,
+    this.overhang = false,
+    this.hanging = false,
+  });
 
   /// The indentation.
   final CssLength length;
 
+  /// Whether this is the distance a line starts before the paragraph's
+  /// start edge, not after it.
+  final bool overhang;
+
+  /// Whether the paragraph is laid out [length] narrower (`text-indent:
+  /// ... hanging`, see [TextIndent.otherLines]), which a percentage of the
+  /// block's width has to count in.
+  final bool hanging;
+
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderTextIndentSpacer(length);
+      _RenderTextIndentSpacer(length, overhang, hanging);
 
   @override
   void updateRenderObject(BuildContext context, RenderObject renderObject) {
-    (renderObject as _RenderTextIndentSpacer).length = length;
+    (renderObject as _RenderTextIndentSpacer).update(length, overhang, hanging);
   }
 }
 
 class _RenderTextIndentSpacer extends RenderBox {
-  _RenderTextIndentSpacer(this._length);
+  _RenderTextIndentSpacer(this._length, this._overhang, this._hanging);
 
   CssLength _length;
-  set length(CssLength value) {
-    if (value == _length) return;
-    _length = value;
+  bool _overhang;
+  bool _hanging;
+
+  void update(CssLength length, bool overhang, bool hanging) {
+    if (length == _length && overhang == _overhang && hanging == _hanging) {
+      return;
+    }
+    _length = length;
+    _overhang = overhang;
+    _hanging = hanging;
     markNeedsLayout();
   }
 
-  double _width(double maxWidth) =>
-      math.max(0, resolveTextIndent(_length, maxWidth));
+  double _width(double maxWidth) {
+    var width = maxWidth;
+    if (_hanging && width.isFinite) {
+      // [maxWidth] is what the indentation left of the block's width: with
+      // a fixed part f and a share s of the width w, w - f - s * w.
+      final fixed = resolveTextIndent(_length, 0);
+      final share = resolveTextIndent(_length, 1) - fixed;
+      if (share < 1) width = (width + fixed) / (1 - share);
+    }
+    final indent = resolveTextIndent(_length, width);
+    return math.max(0, _overhang && !_hanging ? -indent : indent);
+  }
+
+  // An inline box may not be wider than its paragraph, while an overhang
+  // may be longer (`text-indent:-9999px`, which hides the text): its height,
+  // which has no limit, tells its length too (see TextIndentOverhangSpan).
+  Size _sizeFor(BoxConstraints constraints) {
+    final width = _width(constraints.maxWidth);
+    return constraints.constrain(Size(width, _overhang ? width : 0));
+  }
 
   @override
   void performLayout() {
-    size = constraints.constrain(Size(_width(constraints.maxWidth), 0));
+    size = _sizeFor(constraints);
   }
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) =>
-      constraints.constrain(Size(_width(constraints.maxWidth), 0));
+      _sizeFor(constraints);
 
   @override
   double? computeDryBaseline(
@@ -85,27 +126,53 @@ class _RenderTextIndentSpacer extends RenderBox {
 }
 
 /// The start of a line that a negative `text-indent` moves towards the
-/// start edge: a zero-width character whose letter spacing [TextIndent]
-/// sets to the (negative) distance, so the line's text and inline boxes
-/// start that far before the paragraph's start edge and the line holds
-/// that much more text, as in Chrome. Copied and read as nothing.
-class TextIndentShiftSpan extends CopyAsTextSpan {
-  /// The start of a moved line in a paragraph of [direction].
-  const TextIndentShiftSpan(TextDirection direction, {super.style})
+/// start edge: an inline box of negative width, so the line's text and
+/// inline boxes start that far before the paragraph's start edge and the
+/// line holds that much more text, as in Chrome.
+///
+/// The text engine advances by a box's width whatever its sign, for line
+/// breaking and alignment, for the glyphs it draws and for the boxes it
+/// reports, so they all agree. (Text cannot do this: the engine counts a
+/// negative advance of a character, a letter spacing, differently for the
+/// glyphs and for the boxes.)
+class TextIndentOverhangSpan extends InlineSpacerSpan {
+  /// The start of a line in a paragraph whose first line starts [length]
+  /// (negative) from the start edge, or whose other lines start [length]
+  /// after it when it is [hanging].
+  TextIndentOverhangSpan(CssLength length, {bool hanging = false})
     : super(
-        // A strong right-to-left mark sits at the right end of a line of
-        // right-to-left text; a word joiner at the left end otherwise.
-        text: direction == TextDirection.rtl ? _rtlMark : _wordJoiner,
-        copyText: '',
-        semanticsLabel: '',
+        child: SelfScaledInlineBox(
+          child: TextIndentSpacer(
+            length: length,
+            overhang: true,
+            hanging: hanging,
+          ),
+        ),
       );
 
-  static const _rtlMark = '‏';
-  static const _wordJoiner = '⁠';
+  /// The height of the box, on the baseline: the engine leaves a box with
+  /// neither a height nor a positive width out of the boxes it reports.
+  static const _height = 0.01;
 
-  /// The direction this span was made for.
-  TextDirection get direction =>
-      text == _rtlMark ? TextDirection.rtl : TextDirection.ltr;
+  /// How far back a line starts whose box has the [size].
+  static double lengthOf(Size size) => math.max(size.width, size.height);
+
+  // The child is as large as the overhang; its line starts that far back.
+  @override
+  void build(
+    ui.ParagraphBuilder builder, {
+    TextScaler textScaler = TextScaler.noScaling,
+    List<PlaceholderDimensions>? dimensions,
+  }) {
+    assert(builder.placeholderCount < dimensions!.length);
+    builder.addPlaceholder(
+      -lengthOf(dimensions![builder.placeholderCount].size),
+      _height,
+      PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      baselineOffset: _height,
+    );
+  }
 }
 
 /// A paragraph whose first line starts [firstLine] from the start edge
@@ -114,10 +181,16 @@ class TextIndentShiftSpan extends CopyAsTextSpan {
 /// `text-indent:-18pt`) or the `hanging` keyword.
 ///
 /// The paragraph is laid out [otherLines] narrower. Its moved lines begin
-/// with a [TextIndentShiftSpan] whose letter spacing this box sets, so the
-/// text engine itself starts them [firstLine] minus [otherLines] from the
-/// other lines and fills them that much wider; the paragraph is drawn
-/// once, with its inline boxes and selection.
+/// with a [TextIndentOverhangSpan], so the text engine itself starts them
+/// [firstLine] minus [otherLines] from the other lines and fills them that
+/// much wider; the paragraph is drawn once, with its inline boxes and
+/// selection.
+///
+/// In left-to-right text the moved line starts at negative positions of the
+/// paragraph, where Flutter reports text boxes but looks no character up: a
+/// link there is hit through this box, while a selection made with a
+/// pointer before the paragraph's edge begins at the start of the line, and
+/// its handle stays at that edge.
 class TextIndent extends SingleChildRenderObjectWidget {
   /// Indents the paragraph in [child].
   const TextIndent({
@@ -190,10 +263,6 @@ class RenderTextIndent extends RenderProxyBox {
   /// of the start edge (negative: towards the start).
   double _shift = 0;
 
-  /// The bottom of the first line, in the paragraph's coordinates; null
-  /// when the first line does not move.
-  double? _firstLineBottom;
-
   double _insetFor(double width) =>
       math.max(0, resolveTextIndent(_otherLines, width));
 
@@ -218,7 +287,10 @@ class RenderTextIndent extends RenderProxyBox {
   /// Where the first line starts relative to the other lines, towards the
   /// end edge (negative: towards the start); 0 when it is not moved.
   @visibleForTesting
-  double get debugFirstLineShift => _firstLineBottom == null ? 0 : _shift;
+  double get debugFirstLineShift => _shift;
+
+  /// How far the first line starts before this box, towards the start edge.
+  double get overhang => math.max(0, -_inset - _shift);
 
   /// Where the other lines start, from the start edge.
   @visibleForTesting
@@ -253,120 +325,19 @@ class RenderTextIndent extends RenderProxyBox {
     baseline,
   );
 
-  /// The letter spacing that moves a line's start by [shift] in text of
-  /// [direction]: the text engine puts a share of the spacing of a line's
-  /// first cluster before it, measured once per direction.
-  static double _spacingFor(double shift, TextDirection direction) {
-    if (shift == 0) return 0;
-    final factor = _spacingFactors[direction] ??= _measureFactor(direction);
-    return shift / factor;
-  }
-
-  static final Map<TextDirection, double> _spacingFactors = {};
-
-  static double _measureFactor(TextDirection direction) {
-    const spacing = -10.0;
-    const width = 100.0;
-    final marker = TextIndentShiftSpan(direction);
-    final painter = TextPainter(
-      text: TextSpan(
-        style: const TextStyle(fontSize: 10),
-        children: [
-          TextSpan(
-            text: marker.text,
-            style: const TextStyle(letterSpacing: spacing),
-          ),
-          TextSpan(text: direction == TextDirection.rtl ? 'א' : 'x'),
-        ],
-      ),
-      textDirection: direction,
-    )..layout(maxWidth: width);
-    final boxes = painter.getBoxesForSelection(
-      const TextSelection(baseOffset: 1, extentOffset: 2),
-    );
-    painter.dispose();
-    if (boxes.isEmpty) return 1;
-    // How far the letter moved past the start edge.
-    final moved = direction == TextDirection.rtl
-        ? boxes.first.right - width
-        : -boxes.first.left;
-    final factor = moved / -spacing;
-    return factor.isFinite && factor > 0.1 ? factor : 1;
-  }
-
-  /// [span] with the letter spacing of each [TextIndentShiftSpan] set to
-  /// [spacing]; [span] itself when nothing changes. Sets [found] when the
-  /// paragraph has one.
-  static InlineSpan _withSpacing(
-    InlineSpan span,
-    double spacing,
-    List<bool> found, [
-    int depth = 0,
-  ]) {
-    if (span is TextIndentShiftSpan) {
-      found[0] = true;
-      if (span.style?.letterSpacing == spacing) return span;
-      return TextIndentShiftSpan(
-        span.direction,
-        style: (span.style ?? const TextStyle()).copyWith(
-          letterSpacing: spacing,
-        ),
-      );
-    }
-    if (span is! TextSpan || depth > 64) return span;
-    final children = span.children;
-    if (children == null) return span;
-    List<InlineSpan>? changed;
-    for (var i = 0; i < children.length; i++) {
-      final child = _withSpacing(children[i], spacing, found, depth + 1);
-      if (!identical(child, children[i])) {
-        (changed ??= List.of(children))[i] = child;
-      }
-    }
-    if (changed == null) return span;
-    return copyTextSpan(span, text: span.text, children: changed);
-  }
-
   @override
   void performLayout() {
     final child = this.child;
     _inset = _insetFor(constraints.maxWidth);
-    _firstLineBottom = null;
-    _shift = 0;
+    _shift = _shiftFor(constraints.maxWidth);
     if (child == null) {
       size = constraints.smallest;
       return;
-    }
-    final paragraph = _paragraph();
-    if (paragraph != null) {
-      final shift = _shiftFor(constraints.maxWidth);
-      final found = [false];
-      final text = _withSpacing(
-        paragraph.text,
-        _spacingFor(shift, _textDirection),
-        found,
-      );
-      if (found[0]) {
-        _shift = shift;
-        if (!identical(text, paragraph.text)) {
-          invokeLayoutCallback<BoxConstraints>((_) {
-            paragraph.text = text;
-          });
-        }
-      }
     }
     child.layout(_childConstraints(constraints, _inset), parentUsesSize: true);
     size = constraints.constrain(
       Size(child.size.width + _inset, child.size.height),
     );
-    if (_shift == 0 || paragraph == null) return;
-    final line = paragraph.getBoxesForSelection(
-      const TextSelection(baseOffset: 0, extentOffset: 1),
-      boxHeightStyle: BoxHeightStyle.max,
-    );
-    _firstLineBottom = line.isEmpty
-        ? paragraph.getFullHeightForCaret(const TextPosition(offset: 0))
-        : line.first.bottom;
   }
 
   @override
@@ -387,68 +358,90 @@ class RenderTextIndent extends RenderProxyBox {
 
   @override
   bool hitTest(BoxHitTestResult result, {required Offset position}) {
-    // The moved first line may be drawn outside this box (a hanging
-    // bullet in the margin): it is hit where it is drawn.
-    final bottom = _firstLineBottom;
-    final paragraph = bottom == null ? null : _paragraph();
+    // A moved line may be drawn outside this box (a hanging bullet in the
+    // margin): it is hit where it is drawn.
+    final paragraph = _shift == 0 ? null : _paragraph();
     if (paragraph != null &&
         position.dy >= 0 &&
-        position.dy < bottom! &&
-        !size.contains(position)) {
-      final hit = result.addWithPaintTransform(
-        transform: paragraph.getTransformTo(this),
-        position: position,
-        hitTest: (result, transformed) =>
-            _hitTestMovedLine(paragraph, result, transformed, bottom),
-      );
-      if (hit) {
-        result.add(BoxHitTestEntry(this, position));
-        return true;
-      }
+        position.dy < size.height &&
+        result.addWithPaintTransform(
+          transform: paragraph.getTransformTo(this),
+          position: position,
+          hitTest: (result, transformed) =>
+              _hitTestMovedLine(paragraph, result, transformed),
+        )) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
     }
     return super.hitTest(result, position: position);
   }
 
-  /// Hits what the first line of [paragraph] draws at [position], outside
-  /// the paragraph's box: the text engine maps such a position to the
-  /// line's start, so the characters are found by their boxes.
-  static bool _hitTestMovedLine(
+  /// Hits what the moved lines of [paragraph] draw at [position], before
+  /// the paragraph's start edge: a paragraph is not hit outside its box,
+  /// and the text engine maps a position left of it to the line's start, so
+  /// the characters are found by their boxes.
+  bool _hitTestMovedLine(
     RenderParagraph paragraph,
     BoxHitTestResult result,
     Offset position,
-    double bottom,
   ) {
+    final width = paragraph.size.width;
+    final (start, end) = _textDirection == TextDirection.ltr
+        ? (_shift, 0.0)
+        : (width, width - _shift);
+    if (position.dx < start || position.dx > end) return false;
+    final boxes = <RenderBox>[];
+    paragraph.visitChildren((child) => boxes.add(child as RenderBox));
     // The inline boxes, last painted first (the paragraph's own inline
     // child hit test is protected).
-    final children = <RenderBox>[];
-    paragraph.visitChildren((child) => children.add(child as RenderBox));
-    for (final child in children.reversed) {
-      final offset = (child.parentData! as TextParentData).offset;
+    for (final box in boxes.reversed) {
+      final offset = (box.parentData! as TextParentData).offset;
       if (offset == null) continue;
       final hit = result.addWithPaintOffset(
         offset: offset,
         position: position,
         hitTest: (result, transformed) =>
-            child.hitTest(result, position: transformed),
+            box.hitTest(result, position: transformed),
       );
-      if (hit) return true;
+      if (hit) return _hitParagraph(paragraph, result, position);
     }
     final text = paragraph.text;
     final length = text.toPlainText(includeSemanticsLabels: false).length;
-    for (var i = 0; i < length && i < 1024; i++) {
+    // From the start of the line at [position]: the lower of the offsets at
+    // its two ends, whatever the direction of its text.
+    int offsetAt(double x) =>
+        paragraph.getPositionForOffset(Offset(x, position.dy)).offset;
+    final from = math.min(offsetAt(_shift), offsetAt(width - _shift));
+    for (var i = from; i < length && i < from + 1024; i++) {
       final boxes = paragraph.getBoxesForSelection(
         TextSelection(baseOffset: i, extentOffset: i + 1),
-        boxHeightStyle: BoxHeightStyle.max,
+        boxHeightStyle: ui.BoxHeightStyle.max,
       );
       if (boxes.isEmpty) continue;
-      if (boxes.first.top >= bottom) break;
+      if (boxes.first.top > position.dy) break;
       if (!boxes.any((box) => box.toRect().contains(position))) continue;
       final span = text.getSpanForPosition(TextPosition(offset: i));
       if (span is! HitTestTarget) return false;
       result.add(HitTestEntry(span as HitTestTarget));
-      return true;
+      return _hitParagraph(paragraph, result, position);
     }
     return false;
+  }
+
+  /// Adds [paragraph] and the boxes around it, hit at [position], to
+  /// [result]: they are as large as the paragraph, which the line is drawn
+  /// outside of.
+  bool _hitParagraph(
+    RenderParagraph paragraph,
+    BoxHitTestResult result,
+    Offset position,
+  ) {
+    RenderObject? node = paragraph;
+    while (node is RenderBox && !identical(node, this)) {
+      result.add(BoxHitTestEntry(node, position));
+      node = node.parent;
+    }
+    return true;
   }
 
   @override

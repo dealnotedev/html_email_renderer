@@ -9,8 +9,8 @@ message analysis, and extension points.
 | API | When to use it |
 | --- | --- |
 | `HtmlEmailView(html: ...)` | Embed a width-bounded message body in a reader that owns its scroll view. |
-| `HtmlEmailScrollView(html: ...)` | Display a single long message in its own scroll view, optionally with a `header` and `footer`. Supply bounded height, for example inside `Expanded`. |
-| `SliverHtmlEmail(html: ...)` | Put a message in a `CustomScrollView`. In a thread, give each message a stable key and its own controller. Wrap the scroll view in a `SelectionArea` to share selection across messages. |
+| `HtmlEmailScrollView(html: ...)` | Display a single long message in its own scroll view, optionally with a `header` and `footer`. Supply bounded height, for example inside `Expanded`. Another message in the same view starts at the top. Give the view a `PageStorageKey` per message to return to the paragraph the reader left. |
+| `SliverHtmlEmail(html: ...)` | Put a message in a `CustomScrollView`. In a thread, give each message a stable key and its own controller. Wrap the scroll view in a `SelectionArea` to share selection across messages. With a `PageStorageKey` on the scroll view, the thread returns to the paragraph the reader left. |
 | `.plainText` on any view | Display decoded `text/plain`. Supply the format and `delsp` options if the source uses `format=flowed`. |
 | `HtmlEmailView.document` | Reuse a synchronously parsed `ParsedEmail`. |
 | `.prepared` on any view | Reuse a `PreparedHtmlEmail`. |
@@ -28,14 +28,22 @@ message view at a time, and dispose it with the owner.
   works across the chunks currently built. Exact sliver content size becomes
   available once all chunks have been measured.
 - Set `quotedText` to configure quote folding. A `HtmlQuotedTextController`
-  can expose that state to the host.
+  can expose that state to the host. Forwarded messages stay visible by
+  default. Outlook marks replies and forwards alike, so pass the message's own
+  subject as `HtmlQuotedTextConfig.messageSubject`: `FW:` keeps the message
+  visible and `RE:` folds the history. Without a subject, the message stays
+  visible when the text above it is only a short note such as "FYI".
 - Enable visual zoom with `HtmlRenderConfig.zoom`. Use
   `HtmlZoomController` to read or reset the scale. Set
   `HtmlZoomConfig.doubleTapScale` to `null` if link taps should fire without
   waiting for the double-tap timeout.
 - Use `captureImageTiles()` for image export or print. The controller disposes
   each tile after the awaited callback. For small captures,
-  `captureImages()` returns images the caller owns and must dispose.
+  `captureImages()` returns images the caller owns and must dispose. A capture
+  is as wide as the view: columns that a wide table scrolls to are not in the
+  image. To export a message whole, show it with
+  `HtmlOverflowStrategy.fitToWidth`, and lower `fitToWidthMinScale` when its
+  content is more than twice as wide as the view.
 
 ## Preparing a message
 
@@ -55,6 +63,9 @@ return HtmlEmailScrollView.future(
   placeholderBuilder: (_) => const SizedBox(height: 48),
 );
 ```
+
+An offset the view opens at (`ScrollController.initialScrollOffset`, or one
+restored from `PageStorage`) is kept while the message is awaited.
 
 Treat parsed and prepared documents as immutable. Create a new document when
 the input or parse policy changes so sanitization and limits apply to the
@@ -117,16 +128,25 @@ placeholder and `onImageInfoTap` for an image viewer.
 | Web | The browser loads approved sources, with an image-element fallback for some non-CORS images. Use a host-controlled proxy if you require server-side bounds. Use a no-referrer policy on the host page. |
 
 `HtmlRenderConfig` bounds HTML, DOM nodes and nesting, CSS size and rule
-count, selector work, and layout nesting. The default image resolver bounds
-inline payloads and decoded dimensions. Define `contentLimitBuilder` and
+count, selector work, and layout nesting. Define `contentLimitBuilder` and
 `onRenderReport` to surface limits in the UI.
+
+The default image resolver bounds inline payloads, decoded dimensions
+(`maxDecodedImageDimension`, `maxDecodedImagePixels`), and the size of the
+source (`maxSourceImagePixels`, 64 megapixels by default). An animated image
+above the decoded limits shows its first frame. An image above the source
+limit fails with `HtmlImageLoadFailure.tooLarge` before its pixels are
+decoded. A JPEG that is not progressive may have four times as many pixels.
 
 The default `HtmlSanitizer` is meant for native rendering. Use
 `HtmlSanitizer.forSerialization()` when preparing HTML to serialize in a reply
-or pass to a browser. Installed and app-bundled fonts work by default.
-A `fontLoader` lets the host opt in to trusted `@font-face` sources.
-Remote fonts require consent and the bounded built-in remote font transport
-is available on native platforms.
+or pass to a browser. It also removes comments, including Outlook conditional
+blocks, and replaces `<noscript>` with its content, because a serializer would
+write that text back as markup.
+
+Installed and app-bundled fonts work by default. A `fontLoader` lets the host
+opt in to trusted `@font-face` sources. Remote fonts require consent and the
+bounded built-in remote font transport is available on native platforms.
 
 ## Appearance, selection, and accessibility
 
@@ -136,27 +156,46 @@ is available on native platforms.
 | `colorMode: HtmlEmailColorMode.original` | Uses the light media query and preserves author colors. |
 | `colorMode: HtmlEmailColorMode.dark` | Requests dark author styles and otherwise adapts message colors while preserving image pixels. |
 | `brightness`, `darkBackgroundColor` | Match the host theme and dark canvas. Pass the app theme brightness when it differs from platform brightness. |
-| `overflow: HtmlOverflowStrategy.fitToWidth` | Fits fixed-width content after responsive styles apply. `fitToWidthMinScale` controls the readability floor. |
+| `overflow: HtmlOverflowStrategy.adaptive` | The default. Reflows the message to the width of the view and keeps words and numbers whole. A table, `<pre>` line, or fixed-width block that still does not fit scrolls sideways on its own. |
+| `overflow: HtmlOverflowStrategy.clip` | Reflows the same way, breaks words in tables that are too wide, and clips what does not fit. |
+| `overflow: HtmlOverflowStrategy.fitToWidth` | Scales the whole message down after responsive styles apply. `fitToWidthMinScale` controls the readability floor. A sliver lays the message out as one chunk. |
+| `overflow: HtmlOverflowStrategy.horizontalScroll`, `scrollableBlocks` | Keep authored widths and pan the whole message, or each wide block. |
 | `fallbackHorizontalPadding` | Adds padding to sides without an authored text gutter. The default is zero. |
 | `selection`, `accessibility`, `localizations` | Configure selection controls, keyboard behavior, motion preferences, and localized message UI. |
 
 The box and scrolling views use Flutter's `SelectableRegion`. Register
 Flutter's `GlobalWidgetsLocalizations.delegate` for localized selection menus.
-Use `HtmlSelectionConfig(enabled: false)` to disable selection.
+Use `HtmlSelectionConfig(enabled: false)` to disable selection. A host
+`PageView` around the message gets horizontal touch swipes only then.
+
+Under `adaptive`, a box with a fixed width and `max-width: 100%` fits the view
+together with its padding, and a table grows up to the width of the view for a
+line that does not wrap before that line scrolls. The sliver views build a
+message inside a body or wrapper with a fixed width that does not fit as one
+piece, so a very long one opens more slowly than under `clip`, about three times
+for 150 KB. Scrolling stays smooth.
+
+Text follows the system text size from `MediaQuery.textScalerOf`. CSS lengths
+such as padding, margins, and widths keep their size. An image in a line of
+text grows with that line, and an image displayed as a block does not.
 
 ## Analysis and custom rendering
 
 `analyzeHtmlEmail()`, `analyzeHtmlEmailInIsolate()`, and
 `analyzeParsedEmail()` return message data such as preview text, links,
 resource references, suspected trackers, quotes, signatures, and unsupported
-features. Use `extractHtmlPlainText()` for text extraction.
+features. Pass the message's subject as `HtmlAnalysisOptions.messageSubject` so
+that the analysis tells Outlook forwards from replies as the view does. Use
+`extractHtmlPlainText()` for text extraction.
 `estimateHtmlDocumentInsets()` reports per-side spacing estimates, with
 `null` for an unknown side. `hasNoHtmlPageLayout()` helps hosts identify
 messages that may benefit from host-owned spacing. Pass the render width and
 matching config to layout-aware analysis.
 
 `onRenderReport` reports layout timings, content limits, image and color
-decisions, and sliver chunk counts. `HtmlMemoryBudget` tunes retained sliver
+decisions, and sliver chunk counts. `HtmlRenderReport.wideContent` lists the
+tables, preformatted text, and blocks that are wider than their space, with
+their natural and available widths. `HtmlMemoryBudget` tunes retained sliver
 chunks. `HtmlImageLoading` configures image loading and memory use.
 
 For custom elements, implement `HtmlElementHandler` and register it through
@@ -174,9 +213,9 @@ inline SVG with an app-selected renderer.
 | Typography | Block and inline flow, headings, lists, whitespace modes, RTL, auto-link detection, and text selection. |
 | Tables | Fixed and automatic layout, presentational HTML attributes, captions, collapsed borders, and row and column spans. |
 | CSS cascade | Embedded and inline styles, user CSS, specificity, `!important`, cascade layers, inherited custom properties, common structural selectors, and supported `@supports` queries. |
-| Responsive layout | Width and color-scheme media queries, floats and clearing, and flex row and column directions, wrapping, gaps, order, and alignment. |
+| Responsive layout | Width and color-scheme media queries, floats and clearing (including `::before` and `::after` clearfixes; other generated content is not rendered), and flex row and column directions, wrapping, gaps, order, and alignment. |
 | Grid and container queries | Explicit column tracks with row-by-row placement and width-based container queries when layout can resolve the container width. Named areas, manual placement and auto-fill grids use block flow. |
-| Position and paint | Relative offsets, a subset of absolute positioning and translations, backgrounds, gradients, borders, and opacity. |
+| Position and paint | Relative offsets, a subset of absolute positioning and translations, backgrounds, gradients (also through text with `background-clip: text`), `-webkit-text-fill-color`, borders, and opacity. |
 | Images | Raster images, `data:` and `cid:` sources, `picture`, `srcset`, `object-fit`, and optional inline SVG. |
 
 The renderer targets static mail. JavaScript, form submission, plugins, iframes,

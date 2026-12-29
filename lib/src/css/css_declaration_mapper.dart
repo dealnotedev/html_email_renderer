@@ -100,6 +100,8 @@ class CssDeclarationMapper {
     }
 
     Color? color;
+    Color? textFillColor;
+    String? textFillColorRaw;
     Color? backgroundColor;
     String? backgroundColorRaw;
     String? gradientSurfaceRaw;
@@ -289,6 +291,14 @@ class CssDeclarationMapper {
       switch (property) {
         case 'color':
           color = inheritedColor ?? parent?.color ?? const Color(0xff000000);
+        case '-webkit-text-fill-color':
+          textFillColorRaw = null;
+          textFillColor = parent?.textFillColor;
+          if (textFillColor == null) {
+            resets.add('-webkit-text-fill-color');
+          } else {
+            resets.remove('-webkit-text-fill-color');
+          }
         case 'background-color':
           if (parent?.backgroundColor case final inherited?) {
             backgroundColor = inherited;
@@ -523,6 +533,17 @@ class CssDeclarationMapper {
       switch (prop) {
         case 'color':
           color = parseColor(value, inheritedColor) ?? color;
+        case '-webkit-text-fill-color':
+          textFillColor = null;
+          // `currentcolor` follows the `color` of each element it is
+          // inherited to.
+          if (CssValues.keyword(value) == 'currentcolor') {
+            textFillColorRaw = null;
+            resets.add('-webkit-text-fill-color');
+          } else {
+            textFillColorRaw = value;
+            resets.remove('-webkit-text-fill-color');
+          }
         case 'background-color':
           backgroundColorRaw = value;
           resets.remove('background-color');
@@ -959,6 +980,9 @@ class CssDeclarationMapper {
         backgroundColor = parsed;
       }
     }
+    if (textFillColorRaw != null) {
+      textFillColor = parseColor(textFillColorRaw!, currentColor);
+    }
     if (textDecorationColorRaw != null) {
       textDecorationColor =
           parseColor(textDecorationColorRaw!, currentColor) ??
@@ -1147,13 +1171,15 @@ class CssDeclarationMapper {
     }
     // The colour the `background` shorthand took from a gradient that
     // covered the box, when later longhands keep the gradient from
-    // repeating over all of it: Chrome paints no colour there.
+    // repeating over all of it or show it through the text only: Chrome
+    // paints no colour there.
     if (gradientSurfaceRaw != null &&
         gradientSurfaceRaw != 'none' &&
         backgroundColorRaw == gradientSurfaceRaw &&
-        layerRepeats != null &&
-        (layerRepeats!.first.x != CssRepeat.repeat ||
-            layerRepeats!.first.y != CssRepeat.repeat)) {
+        ((layerRepeats != null &&
+                (layerRepeats!.first.x != CssRepeat.repeat ||
+                    layerRepeats!.first.y != CssRepeat.repeat)) ||
+            layerClips?.first == CssBackgroundBox.text)) {
       backgroundColor = null;
       resets.add('background-color');
     }
@@ -1194,6 +1220,7 @@ class CssDeclarationMapper {
     return HtmlStyle(
       resets: resets,
       color: color,
+      textFillColor: textFillColor,
       backgroundColor: backgroundColor,
       backgroundImage: backgroundImage,
       backgroundPositionX: backgroundPosition?.offset.dx,

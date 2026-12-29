@@ -33,6 +33,7 @@ Future<void> _pump(
   ParsedEmail? document,
   Brightness brightness = Brightness.light,
   TextDirection direction = TextDirection.ltr,
+  double textScale = 1,
 }) async {
   tester.view.physicalSize = Size(width, 1600);
   tester.view.devicePixelRatio = 1;
@@ -44,6 +45,12 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(brightness: brightness),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       home: Directionality(
         textDirection: direction,
         child: Scaffold(
@@ -330,6 +337,38 @@ void main() {
       config: _config.copyWith(handlers: [_EdgeToEdgeParagraph()]),
     );
     expect(_text(tester, 'Custom content').left, 0);
+  });
+
+  testWidgets('a word that reaches out of its box is measured again', (
+    tester,
+  ) async {
+    for (final width in [360.0, 412.0]) {
+      await _pump(
+        tester,
+        '<p style="width:10%">unbreakablelongwordhere</p>',
+        width: width,
+        config: const HtmlRenderConfig(fallbackHorizontalPadding: 16),
+      );
+      expect(_text(tester, 'unbreakablelongwordhere').left, 16);
+    }
+  });
+
+  testWidgets('text built anew in a box of a fixed size is measured', (
+    tester,
+  ) async {
+    // Text of another size has other boxes around it, which are not laid out
+    // yet when a box of a fixed size keeps them from the message.
+    for (final (width, scale) in [(800.0, 2.0), (1200.0, 1.0)]) {
+      await _pump(
+        tester,
+        '<li><div style="width:600px;height:20px;position:absolute;top:0">'
+        'longerwordhere</div></li>',
+        width: width,
+        textScale: scale,
+        config: const HtmlRenderConfig(fallbackHorizontalPadding: 16),
+      );
+      expect(_text(tester, 'longerwordhere').left, greaterThanOrEqualTo(16));
+    }
   });
 
   testWidgets('link hit testing includes both the gutter and fit transform', (

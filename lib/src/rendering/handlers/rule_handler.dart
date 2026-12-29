@@ -58,6 +58,8 @@ class RuleHandler extends HtmlElementHandler {
           visibilityHidden: style.visibilityHidden,
           boxSizing: style.boxSizing,
           float: style.float,
+          blockAlign: style.blockAlign,
+          textDirection: style.textDirection,
         ),
       ),
     ];

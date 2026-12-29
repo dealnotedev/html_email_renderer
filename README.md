@@ -68,6 +68,10 @@ Widget emailBody(String decodedHtml, void Function(Uri) onExternalLink) {
 For link callbacks, remote image consent, and rendering options, see the
 [API guide](doc/api-guide.md).
 
+Messages reflow to the width of the view. Wide data tables and long
+preformatted lines scroll sideways on their own. `HtmlRenderConfig.overflow`
+offers other strategies.
+
 Use `HtmlEmailScrollView` for a self-scrolling reader or `SliverHtmlEmail`
 inside a `CustomScrollView`. Each supports decoded plain text with a
 `.plainText` constructor. For raw `.eml` messages, the optional

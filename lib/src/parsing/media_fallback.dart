@@ -12,28 +12,47 @@ abstract final class HtmlMediaFallback {
   /// Replaces a `<video>` with its fallback content (its child nodes except
   /// `<source>` and `<track>`) when that content holds an element: the
   /// kinetic-email pattern `<video><source><a href><img alt="Play"></a>
-  /// </video>` that Gmail and Outlook show. Each moved element is passed to
-  /// [visit]. Returns false, changing nothing, when the content is text or
+  /// </video>` that Gmail and Outlook show, after [sanitize] cleaned it in
+  /// place. Returns false, changing nothing, when the content is text or
   /// nothing (the caller then shows the poster image, or removes it).
   static bool unwrapVideo(
     dom.Element video,
-    void Function(dom.Element element) visit,
+    void Function(dom.Element parent) sanitize,
   ) {
-    final content = _contentOf(video);
-    if (!content.any((node) => node is dom.Element)) return false;
-    _replace(video, content, visit);
+    if (!_contentOf(video).any((node) => node is dom.Element)) return false;
+    unwrap(video, sanitize);
     return true;
   }
 
   /// Replaces an `<audio>` or a `<canvas>` with its child nodes (an
   /// `<audio>`'s without `<source>` and `<track>`), text included, as a
   /// browser with scripting disabled renders canvas fallback content (HTML
-  /// §4.12.5); removes it when there are none. Each moved element is passed
-  /// to [visit].
+  /// §4.12.5); removes it when there are none. [sanitize] cleans the
+  /// content of the element it is given in place first.
   static void unwrap(
     dom.Element media,
-    void Function(dom.Element element) visit,
-  ) => _replace(media, _contentOf(media), visit);
+    void Function(dom.Element parent) sanitize,
+  ) {
+    final content = _contentOf(media);
+    media.nodes
+      ..clear()
+      ..addAll(content);
+    sanitize(media);
+    replaceWithContent(media);
+  }
+
+  /// Puts the child nodes of [element] in its place.
+  static void replaceWithContent(dom.Element element) {
+    final parent = element.parentNode;
+    if (parent == null) return;
+    // All at once: moving the nodes one by one searches both lists for each.
+    final nodes = List<dom.Node>.of(element.nodes);
+    element.nodes.clear();
+    final index = parent.nodes.indexOf(element);
+    parent.nodes
+      ..removeAt(index)
+      ..insertAll(index, nodes);
+  }
 
   /// [media]'s child nodes without `<source>` and `<track>`.
   static List<dom.Node> _contentOf(dom.Element media) => [
@@ -44,20 +63,4 @@ abstract final class HtmlMediaFallback {
   ];
 
   static const _mediaChildren = {'source', 'track'};
-
-  static void _replace(
-    dom.Element media,
-    List<dom.Node> content,
-    void Function(dom.Element element) visit,
-  ) {
-    final parent = media.parentNode;
-    if (parent == null) return;
-    for (final node in content) {
-      parent.insertBefore(node, media);
-    }
-    media.remove();
-    for (final node in content) {
-      if (node is dom.Element) visit(node);
-    }
-  }
 }

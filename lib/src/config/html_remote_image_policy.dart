@@ -119,7 +119,9 @@ enum HtmlImageLoadFailure {
   /// The server answered with a status other than 200.
   httpStatus,
 
-  /// The response is larger than the resolver's `maxRemoteImageBytes`.
+  /// The response is larger than the resolver's `maxRemoteImageBytes`, or
+  /// the image (a `data:` or `cid:` one too) has more pixels than its
+  /// `maxSourceImagePixels` ([HtmlImageLoadException.message] says which).
   tooLarge,
 
   /// Connecting took longer than `connectionTimeout`, or no bytes arrived

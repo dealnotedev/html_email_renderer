@@ -20,10 +20,13 @@
 /// when needed).
 ///
 /// Messages with floats or positioned boxes, a selector budget that ran
-/// out, an overflow strategy other than clip, fallback gutters, negative
-/// margins, or a body that is not a frame are one chunk built by
+/// out, an overflow strategy other than adaptive or clip, fallback gutters,
+/// negative margins, or a body that is not a frame or scrolls as a whole
+/// (a fixed width that does not fit) are one chunk built by
 /// `TreeWalk.buildRoot`.
 library;
+
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show internal, visibleForTesting;
 import 'package:flutter/gestures.dart';
@@ -38,6 +41,7 @@ import '../../config/html_render_config.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
 import '../../css/css_background_values.dart' show CssBackgroundBox;
+import '../../css/text_background.dart';
 import '../css_background.dart' show cssColorClip, cssPaintLayers;
 import '../css_border_radius.dart' show cssBorderRadius;
 import '../html_build_result.dart';
@@ -51,6 +55,13 @@ import 'inline_flow.dart' show joinMixedInlineBlocks;
 import 'margin_collapse.dart';
 import 'paragraph_builder.dart' show ParagraphAssembler;
 import 'predicates.dart';
+
+/// Whether a message laid out under [overflow] can be split into chunks: the
+/// other strategies measure or scroll it as a whole. Internal.
+@internal
+bool htmlSplitsUnder(HtmlOverflowStrategy overflow) =>
+    overflow == HtmlOverflowStrategy.adaptive ||
+    overflow == HtmlOverflowStrategy.clip;
 
 /// A frame of a [HtmlRootChunkPlan]: the body or an expanded block
 /// container. Internal.
@@ -238,7 +249,7 @@ final class HtmlRootChunkPlan {
     // Fragment links and quoted sections need a root even in a one-piece plan.
     session.documentRoot ??= body;
     session.quotes?.publishPlan();
-    if (config.overflow != HtmlOverflowStrategy.clip) {
+    if (!htmlSplitsUnder(config.overflow)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.overflow);
     }
     final facts = session.facts.of(body, style);
@@ -251,6 +262,9 @@ final class HtmlRootChunkPlan {
     final planner = _Planner(session);
     if (planner.hasNegativeMargin(body, style)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.negativeMargin);
+    }
+    if (planner.scrollsWhole(style, null)) {
+      return HtmlRootChunkPlan.single(HtmlSingleChunkReason.overflow);
     }
     if (!planner.isFrame(body, style, isBody: true)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.notAFrame);
@@ -335,6 +349,48 @@ class _Planner {
     return false;
   }
 
+  /// Whether a box with [style] inside [parent] has a fixed width that does
+  /// not fit the view and therefore scrolls as a whole
+  /// (`HtmlOverflowStrategy.adaptive`): it cannot be cut.
+  bool scrollsWhole(HtmlStyle style, HtmlChunkFrame? parent) {
+    if (!session.adaptiveOverflow) return false;
+    final rootFontSize = session.rootStyle.resolvedFontSize;
+    double? px(CssLength? length) =>
+        resolveAbsoluteLength(length, style.resolvedFontSize, rootFontSize);
+    final width = px(style.width);
+    if (width == null || width <= 0) return false;
+    if (style.maxWidth case final max? when !max.isAuto) {
+      final cap = px(max);
+      // A share of its container always fits.
+      if (cap == null || cap < width) return false;
+    }
+    double insets(HtmlStyle style, {bool inner = true}) {
+      double horizontal(CssEdges? edges) => math.max(
+        0,
+        edges
+                ?.resolve(
+                  fontSize: style.resolvedFontSize,
+                  rootFontSize: rootFontSize,
+                )
+                .horizontal ??
+            0,
+      );
+      return horizontal(style.margin) +
+          (inner
+              ? horizontal(style.padding) + borderExtent(style.borders, true)
+              : 0);
+    }
+
+    final contentBox = style.boxSizing != CssBoxSizing.borderBox;
+    var needed =
+        math.max(width, px(style.minWidth) ?? 0) +
+        insets(style, inner: contentBox);
+    for (final frame in parent?.path ?? const <HtmlChunkFrame>[]) {
+      needed += insets(frame.style);
+    }
+    return !session.fitsWidth(needed - 0.01);
+  }
+
   /// Whether [element] (computed [style]) is a frame: a block container in
   /// normal flow, built by the generic block path, whose box can be cut
   /// between its children.
@@ -407,6 +463,7 @@ class _Planner {
         false) {
       return false;
     }
+    if (CssTextBackground.of(style) != null) return false;
     bool solid(CssBorderSide? side) =>
         side == null ||
         side.width <= 0 ||
@@ -501,7 +558,8 @@ class _Planner {
       final style = item.style!;
       if (frame.depth + 1 >= HtmlRootChunkPlan.maxFrameDepth ||
           frame.depth + 2 >= session.config.maxBoxNesting ||
-          !isFrame(element, style)) {
+          !isFrame(element, style) ||
+          scrollsWhole(style, frame)) {
         continue;
       }
       final significant = element.nodes.where(_significant).length;
@@ -762,7 +820,7 @@ class HtmlRootChunkBuilder {
       final paragraph = paragraphs.build(buffer);
       if (paragraph != null) {
         placeContent();
-        out.add(paragraph);
+        out.add(paragraphs.scrollable(paragraph));
       }
       buffer.clear();
     }
@@ -1163,6 +1221,8 @@ class HtmlRootChunkBuilder {
           ),
         );
       }
+      // The direction of the box around the frame places it.
+      session.noteStyleElement(boxStyle, frame.element);
       content = session.boxes.decorate(
         content,
         boxStyle,

@@ -11,6 +11,7 @@ import '../link_detector.dart' show stripInvisibleBreaks;
 import '../link_gestures.dart';
 import 'css_flex_box.dart';
 import 'dry_baseline.dart';
+import 'inline_text_scale.dart';
 
 /// How far CSS `vertical-align` raises an inline box's baseline above the
 /// line's baseline, in px (negative lowers it), or null when the value is
@@ -67,13 +68,19 @@ double? verticalAlignShift(
 ///   measures;
 /// - `text-top`, `text-bottom` and `middle`: Flutter's top, bottom and
 ///   middle placeholder alignments.
+///
+/// The box applies the system text scale to its text itself
+/// ([SelfScaledInlineBox]), unless it is a [picture]: an image grows with
+/// the text of its line, and [shift] and the box around it with it.
 WidgetSpan alignedInlineBox(
   Widget child, {
   String? verticalAlign,
   double shift = 0,
   bool clipsOverflow = false,
   double? dryDescent,
+  bool picture = false,
 }) {
+  Widget scaled(Widget box) => picture ? box : SelfScaledInlineBox(child: box);
   final alignment = switch (verticalAlign) {
     'text-top' => PlaceholderAlignment.top,
     'text-bottom' => PlaceholderAlignment.bottom,
@@ -81,21 +88,23 @@ WidgetSpan alignedInlineBox(
     _ => PlaceholderAlignment.baseline,
   };
   if (alignment != PlaceholderAlignment.baseline) {
-    return WidgetSpan(alignment: alignment, child: child);
+    return WidgetSpan(alignment: alignment, child: scaled(child));
   }
   return WidgetSpan(
     alignment: PlaceholderAlignment.baseline,
     baseline: TextBaseline.alphabetic,
-    child: CssInlineBlockBaseline(
-      shift: shift,
-      clipsOverflow: clipsOverflow,
-      dryDescent: dryDescent,
-      lineAlign: switch (verticalAlign) {
-        'top' => CssLineAlign.top,
-        'bottom' => CssLineAlign.bottom,
-        _ => null,
-      },
-      child: child,
+    child: scaled(
+      CssInlineBlockBaseline(
+        shift: shift,
+        clipsOverflow: clipsOverflow,
+        dryDescent: dryDescent,
+        lineAlign: switch (verticalAlign) {
+          'top' => CssLineAlign.top,
+          'bottom' => CssLineAlign.bottom,
+          _ => null,
+        },
+        child: child,
+      ),
     ),
   );
 }
@@ -241,8 +250,20 @@ class RenderCssInlineBlockBaseline extends RenderProxyBox {
   /// The height of the box, also while it is measured without one.
   double _boxHeight = 0;
 
-  /// The dry height of the box under [constraints], also while it is
-  /// measured without one.
+  /// The dry height of the box in its paragraph's pixels, also while it is
+  /// measured without one, when the paragraph lays its inline boxes out
+  /// under [constraints].
+  double _dryLineHeight(BoxConstraints constraints) {
+    final scale = pictureScaleOf(this);
+    return scale *
+        _dryHeight(
+          scale == 1
+              ? constraints
+              : BoxConstraints(maxWidth: constraints.maxWidth / scale),
+        );
+  }
+
+  /// The dry height of the box under [constraints], in its own pixels.
   double _dryHeight(BoxConstraints constraints) {
     final child = this.child;
     if (child == null) return 0;
@@ -295,18 +316,13 @@ class RenderCssInlineBlockBaseline extends RenderProxyBox {
   double? computeDistanceToActualBaseline(TextBaseline baseline) {
     final child = this.child;
     if (child == null) return null;
-    final result = _baselineOf(child, baseline);
     // Both kinds of baseline, so that a dry query of the other kind at
     // these constraints gets the line boxes' too, not the estimate.
-    final other = baseline == TextBaseline.alphabetic
-        ? TextBaseline.ideographic
-        : TextBaseline.alphabetic;
-    _laidOutBaseline = (
-      constraints,
-      baseline == TextBaseline.alphabetic ? result : _baselineOf(child, other),
-      baseline == TextBaseline.ideographic ? result : _baselineOf(child, other),
+    final (alphabetic, ideographic) = _baselines[constraints] ??= (
+      _baselineOf(child, TextBaseline.alphabetic),
+      _baselineOf(child, TextBaseline.ideographic),
     );
-    return result;
+    return baseline == TextBaseline.alphabetic ? alphabetic : ideographic;
   }
 
   /// The baseline of the laid-out box: the baseline of its last line box
@@ -318,15 +334,17 @@ class RenderCssInlineBlockBaseline extends RenderProxyBox {
     return (last ?? child.size.height) + _shift;
   }
 
-  /// The alphabetic and ideographic baselines of the current layout, at its
-  /// constraints, once [computeDistanceToActualBaseline] gave one. Flutter
-  /// keeps dry and real baselines in one cache and expects them to agree at
-  /// the same constraints.
-  (BoxConstraints, double, double)? _laidOutBaseline;
+  /// The alphabetic and ideographic baselines given since the box last
+  /// changed, by their constraints: the first answer stays, the estimate of
+  /// a dry query or the baselines of a layout. Flutter keeps dry and real
+  /// baselines in one cache, here and in the boxes around, which may not
+  /// have changed when they ask again, and expects them to agree at the same
+  /// constraints. Debug builds bypass that cache while they check.
+  final Map<BoxConstraints, (double, double)> _baselines = {};
 
   @override
   void markNeedsLayout() {
-    _laidOutBaseline = null;
+    _baselines.clear();
     super.markNeedsLayout();
   }
 
@@ -448,17 +466,16 @@ class RenderCssInlineBlockBaseline extends RenderProxyBox {
         when lineAlign != null && constraints == _lineConstraints) {
       return line;
     }
-    if (_laidOutBaseline case (
-      final at,
-      final alphabetic,
-      final ideographic,
-    ) when at == constraints) {
+    if (_baselines[constraints] case (final alphabetic, final ideographic)) {
       return baseline == TextBaseline.alphabetic ? alphabetic : ideographic;
     }
     final height = computeDryLayout(constraints).height;
     final descent = _clipsOverflow ? null : _dryDescent;
-    return (descent == null ? height : (height - descent).clamp(0, height)) +
+    final result =
+        (descent == null ? height : (height - descent).clamp(0.0, height)) +
         _shift;
+    _baselines[constraints] = (result, result);
+    return result;
   }
 }
 
@@ -552,7 +569,7 @@ String? textFragmentLabel(List<InlineSpan> spans) {
 bool isTextFragmentBox(InlineSpan span) {
   if (span is! WidgetSpan) return false;
   Widget? widget = span.child;
-  for (var depth = 0; widget != null && depth < 4; depth++) {
+  for (var depth = 0; widget != null && depth < 5; depth++) {
     if (widget is CssInlineBlockBaseline) return widget.textFragment;
     widget = switch (widget) {
       HtmlLinkBox(:final child) => child,
@@ -613,7 +630,7 @@ class RenderCssLineRelativeBoxes extends RenderProxyBox {
     paragraph.visitChildren((child) {
       RenderObject? node = child;
       RenderCssInlineBlockBaseline? found;
-      for (var depth = 0; node != null && depth < 8; depth++) {
+      for (var depth = 0; node != null && depth < 10; depth++) {
         if (node is RenderCssInlineBlockBaseline) {
           if (node.lineAlign != null) found = node;
           break;
@@ -628,29 +645,15 @@ class RenderCssLineRelativeBoxes extends RenderProxyBox {
 
   /// The dry size of [box] under [constraints]; content without a dry
   /// layout counts as empty instead of throwing.
-  static Size _drySize(RenderBox box, BoxConstraints constraints) {
-    var outermost = false;
-    assert(() {
-      if (!RenderObject.debugCheckingIntrinsics) {
-        RenderObject.debugCheckingIntrinsics = true;
-        outermost = true;
-      }
-      return true;
-    }());
-    try {
-      return cssDryMemo(
-        box,
-        #dryLayout,
-        constraints,
-        () => box.getDryLayout(constraints),
+  static Size _drySize(RenderBox box, BoxConstraints constraints) =>
+      cssDryScope(
+        () => cssDryMemo(
+          box,
+          #dryLayout,
+          constraints,
+          () => box.getDryLayout(constraints),
+        ),
       );
-    } finally {
-      assert(() {
-        if (outermost) RenderObject.debugCheckingIntrinsics = false;
-        return true;
-      }());
-    }
-  }
 
   /// A text painter with [paragraph]'s text and settings, its inline
   /// children measured dry under [childConstraints] and the line-relative
@@ -751,7 +754,7 @@ class RenderCssLineRelativeBoxes extends RenderProxyBox {
             final box? when i < placed.length => _lineBaseline(
               box,
               placed[i].top,
-              box._dryHeight(childConstraints),
+              box._dryLineHeight(childConstraints),
               lines,
             ),
             _ => null,
@@ -764,7 +767,8 @@ class RenderCssLineRelativeBoxes extends RenderProxyBox {
 
   /// The baseline of [box], [height] px tall and measured without height
   /// at [y] (its line's baseline), that puts its top (bottom) on the top
-  /// (bottom) of the line among [lines] holding [y].
+  /// (bottom) of the line among [lines] holding [y]; all in the paragraph's
+  /// pixels.
   static double? _lineBaseline(
     RenderCssInlineBlockBaseline box,
     double y,
@@ -825,13 +829,18 @@ class RenderCssLineRelativeBoxes extends RenderProxyBox {
         _lineBaseline(
           box,
           box.localToGlobal(Offset.zero, ancestor: paragraph).dy,
-          box._boxHeight,
+          box._boxHeight * pictureScaleOf(box),
           lines,
         ),
     ];
     invokeLayoutCallback<BoxConstraints>((_) {
       for (var i = 0; i < boxes.length; i++) {
-        boxes[i]._alignWithLine(baselines[i]);
+        // From the paragraph's pixels to those of an image that grows with
+        // its line.
+        final baseline = baselines[i];
+        boxes[i]._alignWithLine(
+          baseline == null ? null : baseline / pictureScaleOf(boxes[i]),
+        );
       }
     });
     child.layout(constraints, parentUsesSize: true);

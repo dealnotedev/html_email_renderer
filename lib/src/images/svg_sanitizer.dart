@@ -4,6 +4,8 @@ import 'dart:ui' show Size;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import '../css/css_tokenizer.dart';
+
 /// SVG markup made safe to hand to the host, with its intrinsic size.
 class HtmlSanitizedSvg {
   /// Describes sanitized SVG markup.
@@ -44,15 +46,16 @@ final _dataImage = RegExp(
   r'^data:image/(png|jpeg|jpg|gif|webp)[;,]',
   caseSensitive: false,
 );
-final _url = RegExp(r'''url\(\s*(['"]?)(.*?)\1\s*\)''', caseSensitive: false);
-final _import = RegExp(r'@import[^;]*;?', caseSensitive: false);
+
+/// The CSS functions that load the address they hold as a string.
+const _loadingFunctions = {'src', 'image-set', '-webkit-image-set'};
 
 /// Sanitizes the SVG document [source] (an `<svg>` root, optionally after
 /// an XML declaration, comments or a doctype). Null when it has no `<svg>`.
 HtmlSanitizedSvg? htmlSanitizeSvg(String source) {
-  final fragment = html_parser.parseFragment(source);
+  final document = html_parser.parse(source);
   dom.Element? svg;
-  for (final element in fragment.querySelectorAll('svg')) {
+  for (final element in document.querySelectorAll('svg')) {
     if (element.namespaceUri == _svgNamespace) {
       svg = element;
       break;
@@ -112,55 +115,33 @@ void _clean(dom.Element element) {
     element.text = htmlSanitizeSvgCss(element.text);
     return;
   }
-  for (final node in List<dom.Node>.of(element.nodes)) {
-    if (node is dom.Element) {
-      final name = node.localName ?? '';
-      final svg = node.namespaceUri == _svgNamespace;
-      if (svg && _unwrapped.contains(name)) {
-        final parent = node.parent!;
-        final children = List<dom.Node>.of(node.nodes);
-        for (final child in children) {
-          parent.insertBefore(child, node);
-        }
-        node.remove();
-        for (final child in children) {
-          if (child is dom.Element) _cleanSubtree(child);
-        }
-        continue;
-      }
-      if (!svg || !htmlAllowedSvgElements.contains(name)) {
-        node.remove();
-        continue;
-      }
-      _clean(node);
-    } else if (node is! dom.Text) {
-      // Comments and processing instructions carry nothing to draw.
-      node.remove();
-    }
-  }
+  final kept = <dom.Node>[];
+  _collectClean(element.nodes, kept);
+  // Set at once: each removal would search and shift the list.
+  element.nodes.clear();
+  element.nodes.addAll(kept);
 }
 
-/// Cleans [element] as a child already placed in a cleaned parent.
-void _cleanSubtree(dom.Element element) {
-  final name = element.localName ?? '';
-  if (element.namespaceUri != _svgNamespace ||
-      !htmlAllowedSvgElements.contains(name)) {
-    if (_unwrapped.contains(name) && element.namespaceUri == _svgNamespace) {
-      final parent = element.parent!;
-      final children = List<dom.Node>.of(element.nodes);
-      for (final child in children) {
-        parent.insertBefore(child, element);
-      }
-      element.remove();
-      for (final child in children) {
-        if (child is dom.Element) _cleanSubtree(child);
-      }
-      return;
+/// Adds the cleaned [nodes] that stay to [kept], with the children of an
+/// unwrapped element in its place.
+void _collectClean(List<dom.Node> nodes, List<dom.Node> kept) {
+  for (final node in nodes) {
+    if (node is dom.Text) {
+      kept.add(node);
+      continue;
     }
-    element.remove();
-    return;
+    // Comments and processing instructions carry nothing to draw.
+    if (node is! dom.Element || node.namespaceUri != _svgNamespace) continue;
+    final name = node.localName ?? '';
+    if (_unwrapped.contains(name)) {
+      final children = List<dom.Node>.of(node.nodes);
+      node.nodes.clear();
+      _collectClean(children, kept);
+    } else if (htmlAllowedSvgElements.contains(name)) {
+      _clean(node);
+      kept.add(node);
+    }
   }
-  _clean(element);
 }
 
 void _cleanAttributes(dom.Element element) {
@@ -190,35 +171,100 @@ void _cleanAttributes(dom.Element element) {
   }
 }
 
-bool _hasForeignUrl(String value) {
-  for (final match in _url.allMatches(value)) {
-    if (!match.group(2)!.trim().startsWith('#')) return true;
+/// Where the `url()` at the token [index] of [css] ends (the index of the
+/// token after it), whether it has its closing parenthesis, and whether it
+/// points at a `#fragment`; null when another token is there. A function that
+/// loads an image by its address counts as one that points elsewhere.
+///
+/// The tokens have their escapes resolved (`u\72l(`, `url(\23 id)`).
+({int next, bool closed, bool fragment})? _urlAt(CssTokenList css, int index) {
+  bool isFragment(String url) => url.trimLeft().startsWith('#');
+  final token = css[index];
+  if (token is CssUrlToken) {
+    return (
+      next: index + 1,
+      closed: css.source.codeUnitAt(token.end - 1) == 0x29,
+      fragment: isFragment(token.value),
+    );
   }
-  // An unterminated url( is not trusted either.
-  return value.toLowerCase().contains('url(') && _url.allMatches(value).isEmpty;
+  if (token.type == CssTokenType.badUrl) {
+    return (next: index + 1, closed: true, fragment: false);
+  }
+  if (token is! CssFunctionToken) return null;
+  final name = cssAsciiLowerCase(token.name);
+  if (name != 'url' && !_loadingFunctions.contains(name)) return null;
+  final close = css.closeOf(index);
+  final from = css.skipWhitespace(index + 1, close);
+  final to = css.trimEnd(from, close);
+  final argument = to == from + 1 ? css[from] : null;
+  return (
+    next: css.skip(index),
+    closed: close < css.length,
+    fragment:
+        name == 'url' &&
+        argument is CssStringToken &&
+        isFragment(argument.value),
+  );
 }
 
-/// [css] without `@import` and with every `url()` that does not point at a
-/// `#fragment` replaced by `none`.
-String htmlSanitizeSvgCss(String css) => css
-    .replaceAll(_import, '')
-    .replaceAllMapped(
-      _url,
-      (match) => match.group(2)!.trim().startsWith('#') ? match[0]! : 'none',
-    )
-    // An unterminated `url(` that is not a fragment is not trusted either.
-    .replaceAll(
-      RegExp(r'''url\((?!\s*['"]?#)''', caseSensitive: false),
-      'none(',
-    );
+bool _hasForeignUrl(String value) {
+  if (!value.contains('(')) return false;
+  final css = CssTokenList(value);
+  for (var i = 0; i < css.length; i++) {
+    final url = _urlAt(css, i);
+    // An unterminated url( is not trusted either.
+    if (url != null && !(url.closed && url.fragment)) return true;
+  }
+  return false;
+}
+
+/// [text] without `@import` and with every `url()` that does not point at a
+/// `#fragment` replaced by `none`. Comments are left out.
+String htmlSanitizeSvgCss(String text) {
+  final css = CssTokenList(text);
+  final out = StringBuffer();
+  var written = 0;
+  var i = 0;
+  while (i < css.length) {
+    final token = css[i];
+    final url = _urlAt(css, i);
+    if (url != null) {
+      if (!url.fragment) {
+        out
+          ..write(css.text(written, i))
+          ..write('none');
+        written = url.next;
+      }
+      i = url.next;
+    } else if (token is CssAtKeywordToken &&
+        cssEqualsIgnoreCase(token.value, 'import')) {
+      // The space keeps the text before it apart from the text after it
+      // (`url@import;(...)`).
+      out
+        ..write(css.text(written, i))
+        ..write(' ');
+      while (i < css.length && css[i].type != CssTokenType.semicolon) {
+        i++;
+      }
+      written = i = math.min(i + 1, css.length);
+    } else {
+      i++;
+    }
+  }
+  out.write(css.text(written, css.length));
+  return out.toString();
+}
+
+// Each digit is matched in one way only, so a long number cannot backtrack.
+final _svgLength = RegExp(
+  r'^(\+?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|pc|in|cm|mm)?$',
+  caseSensitive: false,
+);
 
 /// An absolute SVG length in px (unitless, `px`, `pt`, `pc`, `in`, `cm`,
 /// `mm`), or null for a relative or invalid one.
 double? htmlSvgLength(String? value) {
-  final match = RegExp(
-    r'^\s*([+]?\d*\.?\d+(?:e[+-]?\d+)?)\s*(px|pt|pc|in|cm|mm)?\s*$',
-    caseSensitive: false,
-  ).firstMatch(value ?? '');
+  final match = _svgLength.firstMatch((value ?? '').trim());
   if (match == null) return null;
   final number = double.tryParse(match.group(1)!);
   if (number == null || !number.isFinite) return null;

@@ -5,6 +5,7 @@ import '../css/css_tokenizer.dart';
 import '../images/srcset.dart';
 import '../images/svg_sanitizer.dart';
 import 'media_fallback.dart';
+import 'noscript_content.dart';
 
 /// Removes anything unsafe or unsupported from a parsed email DOM before it is
 /// rendered.
@@ -62,7 +63,10 @@ import 'media_fallback.dart';
 /// attributes, keeps external URLs only on anchor links, restricts images in
 /// HTML and `style` to embedded sources,
 /// replaces image functions that use `var()`, `env()` or `attr()` with
-/// `none`, and removes `<template>`.
+/// `none`, removes `<template>` and comments (Outlook conditional blocks
+/// included), and leaves no element whose text a serializer writes unescaped
+/// (`<noscript>` is replaced by its content), so the output holds nothing
+/// that the sanitized DOM does not.
 ///
 /// The default tag/attribute policy is exposed through constructor parameters
 /// so callers can tighten or relax it and pass the sanitizer via
@@ -126,7 +130,11 @@ class HtmlSanitizer {
   /// Whether the sanitized DOM is also safe to serialize again: only known
   /// attributes stay (`aria-*` and `data-*` included), `ping`, `xlink:href`
   /// and unknown URL-bearing attributes go, external URLs stay on anchor
-  /// links only, and `<template>` is removed. HTML and CSS retain embedded
+  /// links only, and comments, `<template>` and `<math>` are removed
+  /// whatever [forbiddenTags] says. A serializer writes the text of some
+  /// elements unescaped: `<noscript>` is replaced by its content, `<xmp>`
+  /// and `<plaintext>` become `<pre>`, and `<noembed>` and `<noframes>`,
+  /// which browsers do not show, are removed. HTML and CSS retain embedded
   /// `cid:` and `data:` images. Image
   /// functions with a source from `var()`, `env()` or `attr()` become
   /// `none`; custom properties containing foreign URL strings are removed.
@@ -283,21 +291,59 @@ class HtmlSanitizer {
 
   void _walk(dom.Element element) {
     // Iterate over a copy because we mutate the children list.
-    for (final child in List<dom.Node>.of(element.nodes)) {
-      if (child is dom.Element) _visit(child);
+    final children = List<dom.Node>.of(element.nodes);
+    if (children.length <= 64) {
+      children.forEach(_visit);
+      return;
     }
+    // Each removed or replaced child is searched for among its siblings, so
+    // many children take turns in a stand-in for their parent.
+    final parent = dom.Element.tag(element.localName);
+    final kept = <dom.Node>[];
+    element.nodes.clear();
+    for (final child in children) {
+      if (child is dom.Text) {
+        kept.add(child);
+        continue;
+      }
+      parent.nodes.add(child);
+      _visit(child);
+      kept.addAll(parent.nodes);
+      parent.nodes.clear();
+    }
+    element.nodes.addAll(kept);
   }
 
-  void _visit(dom.Element child) {
+  void _visit(dom.Node child) {
+    if (child is! dom.Element) {
+      // Outlook reads markup in conditional comments.
+      if (serializeSafe && child is! dom.Text) child.remove();
+      return;
+    }
     final tag = (child.localName ?? '').toLowerCase();
-    if (forbiddenTags.contains(tag) || (serializeSafe && tag == 'template')) {
+    if (forbiddenTags.contains(tag) ||
+        (serializeSafe && _breaksSerialization(child, tag))) {
       _log?.element(tag);
       child.remove();
       return;
     }
     switch (tag) {
+      case 'noscript':
+        // Raw text in a DOM that `HtmlEmailParser` did not build.
+        HtmlNoscriptContent.expand(child, maxDepth: _noscriptDepth);
+        if (serializeSafe) {
+          _unwrap(child);
+          return;
+        }
+      case 'xmp' || 'plaintext' when serializeSafe:
+        final pre = dom.Element.tag('pre')..attributes.addAll(child.attributes);
+        child
+          ..reparentChildren(pre)
+          ..replaceWith(pre);
+        _visit(pre);
+        return;
       case 'video':
-        if (HtmlMediaFallback.unwrapVideo(child, _visit)) {
+        if (HtmlMediaFallback.unwrapVideo(child, _walk)) {
           _log?.element(tag);
           return;
         }
@@ -315,26 +361,40 @@ class HtmlSanitizer {
         }
       case 'audio' || 'canvas':
         _log?.element(tag);
-        HtmlMediaFallback.unwrap(child, _visit);
+        HtmlMediaFallback.unwrap(child, _walk);
         return;
       case 'object':
         // Show the fallback content, as a browser without the plugin does.
-        final parent = child.parent;
-        if (parent == null) return;
+        if (child.parent == null) return;
         _log?.element(tag);
-        final fallback = List<dom.Node>.of(child.nodes);
-        for (final node in fallback) {
-          parent.insertBefore(node, child);
-        }
-        child.remove();
-        for (final node in fallback) {
-          if (node is dom.Element) _visit(node);
-        }
+        _unwrap(child);
         return;
     }
     _cleanAttributes(child, tag);
     _walk(child);
   }
+
+  /// Puts the content of [element] in its place, sanitized.
+  void _unwrap(dom.Element element) {
+    _walk(element);
+    HtmlMediaFallback.replaceWithContent(element);
+  }
+
+  /// The nesting allowed in `<noscript>` content [sanitize] parses itself.
+  static const int _noscriptDepth = 511;
+
+  /// Whether serializing [child], a [tag] element, could write markup its
+  /// own content does not show: the inert content of a `<template>`, hidden
+  /// raw text, MathML (where raw text elements hold markup), or raw text
+  /// that ends its element early.
+  static bool _breaksSerialization(dom.Element child, String tag) =>
+      switch (tag) {
+        'template' || 'noembed' || 'noframes' || 'math' => true,
+        'style' || 'script' || 'iframe' =>
+          child.nodes.any((node) => node is! dom.Text) ||
+              child.text.toLowerCase().contains('</$tag'),
+        _ => false,
+      };
 
   /// Replaces a `<video>` with its poster image, or removes it.
   void _replaceVideo(dom.Element video) {
@@ -360,7 +420,7 @@ class HtmlSanitizer {
 
   /// A relative SVG length the converted image keeps as a CSS length.
   static final RegExp _relativeSvgLength = RegExp(
-    r'^\d*\.?\d+(%|em|rem|ex|ch|vw|vh|vmin|vmax)$',
+    r'^(\d+(\.\d+)?|\.\d+)(%|em|rem|ex|ch|vw|vh|vmin|vmax)$',
     caseSensitive: false,
   );
 

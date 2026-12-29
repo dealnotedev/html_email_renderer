@@ -13,6 +13,10 @@ final _plainDocuments =
     >();
 
 /// Creates renderer widgets for a parsed MIME message.
+///
+/// The views tell a forward from a reply by the message's [subject] when
+/// `HtmlRenderConfig.quotedText` folds quoted text and has no
+/// `messageSubject` of its own.
 extension MimeEmailViews on MimeEmail {
   /// Displays the selected body in a normal box view.
   ///
@@ -29,6 +33,7 @@ extension MimeEmailViews on MimeEmail {
     HtmlPlainTextStyle plainTextStyle = const HtmlPlainTextStyle(),
     bool preferPlainText = false,
   }) {
+    config = _withSubject(config);
     final text = plainText;
     final source = html;
     if (text != null && (preferPlainText || source == null)) {
@@ -68,6 +73,7 @@ extension MimeEmailViews on MimeEmail {
     HtmlSliverKeepAlive keepAlive = HtmlSliverKeepAlive.none,
     double? estimatedExtent,
   }) {
+    config = _withSubject(config);
     final body = plainText;
     final source = html;
     if (body != null && (preferPlainText || source == null)) {
@@ -129,6 +135,28 @@ extension MimeEmailViews on MimeEmail {
       keepAlive: keepAlive,
       estimatedExtent: estimatedExtent,
     );
+  }
+
+  /// [options] with the message's [subject] as
+  /// `HtmlAnalysisOptions.messageSubject` when they have none, for
+  /// `analyzeHtmlEmail`, `analyzeHtmlEmailInIsolate`, `analyzeParsedEmail`
+  /// and `prepareHtmlEmail`: the analysis then tells a forward from a reply
+  /// as the views do.
+  HtmlAnalysisOptions analysisOptions([
+    HtmlAnalysisOptions options = const HtmlAnalysisOptions(),
+  ]) => subject == null || options.messageSubject != null
+      ? options
+      : options.copyWith(messageSubject: subject);
+
+  HtmlRenderConfig _withSubject(HtmlRenderConfig config) {
+    final quotedText = config.quotedText;
+    return quotedText == null ||
+            quotedText.messageSubject != null ||
+            subject == null
+        ? config
+        : config.copyWith(
+            quotedText: quotedText.copyWith(messageSubject: subject),
+          );
   }
 
   HtmlRenderConfig _htmlConfig(HtmlRenderConfig config) {

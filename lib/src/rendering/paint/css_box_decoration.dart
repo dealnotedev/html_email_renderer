@@ -1,7 +1,9 @@
 /// The decoration of a CSS box, painted in Chrome's order: outer box
 /// shadows, the background colour, the background layers (bottom layer
-/// first), inner box shadows, then the borders. [CssOutlineDecoration]
-/// paints the outline over the content.
+/// first), inner box shadows, then the borders. What `background-clip:
+/// text` clips to the text is painted over the other layers, through the
+/// glyphs of the text inside the box ([CssTextMask]).
+/// [CssOutlineDecoration] paints the outline over the content.
 library;
 
 import 'dart:ui' show ClipOp;
@@ -20,6 +22,7 @@ import 'box_geometry.dart';
 import 'css_background_painter.dart';
 import 'css_border_painter.dart';
 import 'css_shadow_painter.dart';
+import 'text_mask.dart';
 
 /// One background layer ready to paint: its CSS properties and its image,
 /// a [gradient] or a resolved [image] provider.
@@ -76,6 +79,7 @@ class CssBoxDecoration extends BoxDecoration {
     this.pauseHiddenAnimations = true,
     this.imageScope,
     this.backgroundBox,
+    this.textImageSubstitute,
     this.legendGap,
   });
 
@@ -84,8 +88,14 @@ class CssBoxDecoration extends BoxDecoration {
   /// it again. Null outside a view.
   final HtmlImageViewScope? imageScope;
 
-  /// The render box whose position determines when backgrounds decode.
+  /// The render box whose position determines when backgrounds decode, and
+  /// whose text a background clipped to the text is painted through.
   final CssBackgroundBoxPosition? backgroundBox;
+
+  /// The colour painted through the text while an image clipped to it is
+  /// not there (blocked, loading or failed), so the text is never missing;
+  /// null when another layer always is.
+  final Color? textImageSubstitute;
 
   /// The fieldset's legend interrupts its top border.
   final CssLegendGap? legendGap;
@@ -120,6 +130,11 @@ class CssBoxDecoration extends BoxDecoration {
   EdgeInsetsGeometry get padding =>
       cssBorders != null ? cssBorderInsets(cssBorders) : super.padding;
 
+  /// Whether a part of the background is painted through the text.
+  bool get _paintsThroughText =>
+      colorClip == CssBackgroundBox.text ||
+      layers.any((layer) => layer.layer.clip == CssBackgroundBox.text);
+
   @override
   bool get isComplex => shadows.isNotEmpty || layers.isNotEmpty;
 
@@ -144,6 +159,7 @@ class CssBoxDecoration extends BoxDecoration {
       other.contentInsets == contentInsets &&
       other.pauseHiddenAnimations == pauseHiddenAnimations &&
       identical(other.backgroundBox, backgroundBox) &&
+      other.textImageSubstitute == textImageSubstitute &&
       identical(other.legendGap, legendGap) &&
       identical(other.imageScope, imageScope);
 
@@ -156,6 +172,7 @@ class CssBoxDecoration extends BoxDecoration {
     contentInsets,
     pauseHiddenAnimations,
     backgroundBox,
+    textImageSubstitute,
     legendGap,
   );
 
@@ -174,6 +191,22 @@ class CssBackgroundBoxPosition {
   /// Tracks the position of the decoration around [child].
   Widget track(Widget child) =>
       _BackgroundPosition(position: this, child: child);
+}
+
+/// Repaints the backgrounds painted through the text in [box], which moved
+/// its content: a repaint boundary between them (an element with `opacity`)
+/// would leave them where the text was.
+void repaintTextBackgroundsAround(RenderObject box) {
+  var boundary = false;
+  for (RenderObject? node = box; node != null; node = node.parent) {
+    if (boundary && node is RenderDecoratedBox) {
+      final decoration = node.decoration;
+      if (decoration is CssBoxDecoration && decoration._paintsThroughText) {
+        node.markNeedsPaint();
+      }
+    }
+    boundary = boundary || node.isRepaintBoundary;
+  }
 }
 
 class _BackgroundPosition extends SingleChildRenderObjectWidget {
@@ -485,15 +518,16 @@ class _CssBoxPainter extends BoxPainter implements HtmlImageSlotHandle {
       }
     }
 
-    for (final paintLayer in decoration.layers.reversed) {
+    // Paints one layer; whether it had something to paint.
+    bool paintLayer(Canvas canvas, CssPaintLayer paintLayer) {
       final layer = paintLayer.layer;
       final provider = paintLayer.image;
       ImageInfo? info;
       if (provider != null) {
         info = _image(provider, configuration);
-        if (info == null) continue;
+        if (info == null) return false;
       } else if (paintLayer.gradient == null) {
-        continue;
+        return false;
       }
       paintCssBackgroundLayer(
         canvas,
@@ -504,7 +538,13 @@ class _CssBoxPainter extends BoxPainter implements HtmlImageSlotHandle {
         image: info?.image,
         imageScale: info?.scale ?? 1,
       );
+      return true;
     }
+
+    for (final layer in decoration.layers.reversed) {
+      if (layer.layer.clip != CssBackgroundBox.text) paintLayer(canvas, layer);
+    }
+    _paintThroughText(canvas, outer.outerRect, paintLayer);
 
     paintInsetShadows(canvas, paddingBox, decoration.shadows);
 
@@ -526,10 +566,57 @@ class _CssBoxPainter extends BoxPainter implements HtmlImageSlotHandle {
     }
   }
 
+  /// The text inside the box, when a part of the background is clipped to
+  /// it.
+  CssTextMask? _textMask;
+
+  /// Paints the colour and layers clipped to the text ([paintLayer] paints
+  /// one) through the text of the box at [rect].
+  void _paintThroughText(
+    Canvas canvas,
+    Rect rect,
+    bool Function(Canvas canvas, CssPaintLayer layer) paintLayer,
+  ) {
+    final color = decoration.colorClip == CssBackgroundBox.text
+        ? decoration.color
+        : null;
+    final substitute = decoration.textImageSubstitute;
+    final layers = [
+      for (final layer in decoration.layers)
+        if (layer.layer.clip == CssBackgroundBox.text) layer,
+    ];
+    final root = decoration.backgroundBox?._box;
+    if ((color == null && substitute == null && layers.isEmpty) ||
+        root is! RenderDecoratedBox) {
+      return;
+    }
+    final mask = _textMask ??= CssTextMask();
+    if (!mask.update(root)) return;
+    paintThroughMask(
+      canvas,
+      rect,
+      background: (canvas) {
+        if (color != null) canvas.drawRect(rect, Paint()..color = color);
+        var painted = false;
+        for (final layer in layers.reversed) {
+          painted = paintLayer(canvas, layer) || painted;
+        }
+        if (!painted && substitute != null) {
+          canvas.drawRect(rect, Paint()..color = substitute);
+        }
+      },
+      mask: (canvas) {
+        canvas.translate(rect.left, rect.top);
+        mask.paint(canvas);
+      },
+    );
+  }
+
   @override
   void dispose() {
     _disposed = true;
     _unregister();
+    _textMask?.dispose();
     for (final entry in _images.values) {
       decoration.imageScope?.recorder.removeImage(entry);
       entry.dispose();

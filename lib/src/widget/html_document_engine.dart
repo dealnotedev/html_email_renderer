@@ -153,6 +153,10 @@ class HtmlDocumentSession {
       tree.readsAvailableWidth ||
       parsed.stylesheet.hasContainerQueries ||
       userStyles.sheet.hasContainerQueries;
+
+  /// Whether the build's decisions are the same at [width], inside the same
+  /// media interval.
+  bool holdsAt(double width) => !widthDependent && tree.session.holdsAt(width);
 }
 
 /// The message pipeline shared by the box and sliver views.
@@ -307,6 +311,7 @@ class HtmlDocumentEngine {
     images.dispose();
     disposeAllRecognizers();
     canvasColor.dispose();
+    _sideways.dispose();
   }
 
   // --- Errors ---
@@ -735,6 +740,7 @@ class HtmlDocumentEngine {
       quoteFolds: quoteFoldHost?.bind(inputs.document),
     );
     tree.session.documentRoot = parsed.root;
+    tree.session.messageEpoch = _messageEpoch;
     tree.session.imageResolverOverride = imageResolverOverride
         ?.call()
         ?.forDocument();
@@ -779,6 +785,11 @@ class HtmlDocumentEngine {
     _reportColorDecision(session.colors.decision(canvasColor: canvas));
   }
 
+  /// Of the scroll view of [HtmlOverflowStrategy.horizontalScroll]. It
+  /// stays out of the [PageStorage]: the offset there is that of the host's
+  /// scroll view around the message.
+  final _sideways = ScrollController(keepScrollOffset: false);
+
   /// [root] (the built body) under the overflow strategy and on the canvas,
   /// as the view presents it.
   Widget presentRoot(HtmlDocumentSession session, Widget root) {
@@ -806,7 +817,7 @@ class HtmlDocumentEngine {
       ),
       HtmlOverflowStrategy.horizontalScroll => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        primary: false,
+        controller: _sideways,
         child: FitToWidth(
           declaredWidthHint: tree.maxDeclaredFixedWidth,
           scaleDown: false,
@@ -815,7 +826,8 @@ class HtmlDocumentEngine {
           child: root,
         ),
       ),
-      HtmlOverflowStrategy.clip => HtmlInkOverflowClip(child: root),
+      HtmlOverflowStrategy.adaptive ||
+      HtmlOverflowStrategy.clip ||
       HtmlOverflowStrategy.scrollableBlocks => HtmlInkOverflowClip(child: root),
     };
     return RepaintBoundary(

@@ -11,6 +11,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
+import 'package:html_email_renderer/src/rendering/layout/block_overflow_scroll.dart';
 import 'package:html_email_renderer/src/rendering/layout/float_flow.dart';
 import 'package:html_email_renderer/src/rendering/layout/float_text_wrap.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,6 +71,14 @@ Offset _word(WidgetTester tester, String word) {
   }
   throw StateError('no paragraph with "$word"');
 }
+
+/// The blocks of the message that scroll sideways on their own.
+List<RenderBlockScrollViewport> _scrolls(WidgetTester tester) => tester
+    .allRenderObjects
+    .whereType<RenderBlockScrollViewport>()
+    .where((box) => box.overflows)
+    .toSet()
+    .toList();
 
 /// The first float of the document: its margin box, relative to the view.
 /// The first float of the first flow (a float met in a line of text
@@ -160,6 +169,31 @@ void main() {
       expect(_word(tester, 'Charlie'), const Offset(100, 52));
       expect(_word(tester, 'Delta'), const Offset(0, 88));
       expect(_height(tester), 124);
+    });
+
+    testWidgets('a float after a full line starts below it in a table cell', (
+      tester,
+    ) async {
+      // Chrome: left48@8,0 now54@67,57 right@8,86.
+      await _pump(
+        tester,
+        // The rounded ascent of such a line puts it 0.2px above its block.
+        '<table cellpadding="0" cellspacing="0" style="line-height:normal">'
+        '<tr><td><div style="width:140px;display:inline-block">'
+        '<div style="padding:0 8px;display:inline-block">'
+        '<p style="margin:0 0 6px">left48 week48 free49 privacy50 week51 a52 '
+        'week53 now54</p></div><div style="padding:4px 8px;float:right">'
+        'right free71 now72 shipping73</div>'
+        '</div></td><td>beside</td></tr></table>',
+        width: 375,
+        config: const HtmlRenderConfig(
+          baseFontSize: 16,
+          defaultFontFamily: 'HtmlEmailTestSans',
+          overflow: HtmlOverflowStrategy.clip,
+        ),
+      );
+      expect(_word(tester, 'left48').dy, closeTo(0, 1));
+      expect(_word(tester, 'right').dy, greaterThan(_word(tester, 'now54').dy));
     });
 
     testWidgets('inside a table cell', (tester) async {
@@ -369,6 +403,82 @@ void main() {
       expect(_word(tester, 'Alpha'), const Offset(0, 40));
       expect(_word(tester, 'Bravo'), const Offset(96, 40));
       expect(_height(tester), 60);
+    });
+  });
+
+  group('lines that do not wrap', () {
+    const float = '<div style="float:left;width:80px;height:50px">F</div>';
+
+    testWidgets('go on at the left edge below the float', (tester) async {
+      // Chrome: 80,0 / 80,20 / 80,40 / 0,60.
+      await _pump(
+        tester,
+        '$float<pre style="margin:0;font:16px/20px monospace">first line of text\n'
+        'second line of text\nthird line of text\nfourth line of text</pre>',
+      );
+      expect(_word(tester, 'first'), const Offset(80, 0));
+      expect(_word(tester, 'third'), const Offset(80, 40));
+      expect(_word(tester, 'fourth'), const Offset(0, 60));
+    });
+
+    testWidgets('keep the box around them as wide as the flow', (tester) async {
+      await _pump(
+        tester,
+        '$float<div style="white-space:nowrap;background:#eeeeee;padding:5px">'
+        'one long nowrap row</div>',
+      );
+      expect(_word(tester, 'one long'), const Offset(80, 5));
+      final box = tester.renderObject<RenderBox>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).color ==
+                  const Color(0xffeeeeee),
+        ),
+      );
+      final view = tester.getTopLeft(find.byType(HtmlEmailView));
+      expect(
+        (box.localToGlobal(Offset.zero) - view) & box.size,
+        const Rect.fromLTWH(0, 0, 400, 30),
+      );
+    });
+
+    testWidgets('show whole below a float that leaves no room for them', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        '<div style="float:right;width:250px;height:50px">F</div>'
+        '<div style="white-space:nowrap;padding:5px">one long nowrap row</div>',
+      );
+      expect(_word(tester, 'one long'), const Offset(5, 50));
+      expect(_scrolls(tester), isEmpty);
+    });
+
+    testWidgets('scroll below the float when they are wider than the flow', (
+      tester,
+    ) async {
+      final line = List.generate(12, (i) => 'word$i').join(' ');
+      await _pump(
+        tester,
+        '$float<pre style="margin:0;font:16px/20px monospace">short\n$line\n'
+        'END</pre><p style="margin:0">Text with a '
+        '<span style="white-space:nowrap">$line END2</span></p>',
+      );
+      expect(_word(tester, 'short'), const Offset(80, 0));
+      expect(_word(tester, 'word0'), const Offset(0, 50));
+      final scrolling = _scrolls(tester);
+      expect(scrolling, hasLength(2));
+      expect(scrolling.map((box) => box.size.width), everyElement(400));
+      for (final box in scrolling) {
+        final position = box.offset as ScrollPosition;
+        position.jumpTo(position.maxScrollExtent);
+      }
+      await tester.pump();
+      expect(_word(tester, 'word11').dx, closeTo(400 - 6 * 16, 1));
+      expect(_word(tester, 'END2').dx, closeTo(400 - 4 * 16, 1));
+      expect(_word(tester, 'short'), const Offset(80, 0));
     });
   });
 
@@ -616,6 +726,26 @@ void main() {
         }
       });
     });
+  });
+
+  testWidgets('a paragraph with a float is measured again before its layout', (
+    tester,
+  ) async {
+    // A font that arrives leaves the lines of the last layout outdated,
+    // while the blocks around ask for the size of the inline boxes.
+    const inner = 'one two<img align="left" width="40" height="20">';
+    for (final html in [
+      '${'long' * 10}<span style="display:inline-block">$inner</span>',
+      '<div style="display:grid"><sup>$inner</sup></div>',
+      '<table><tr><td>text <sup>$inner</sup></td></tr></table>',
+    ]) {
+      await _pump(tester, html);
+      final before = tester.getSize(find.byType(HtmlEmailView));
+      await tester.binding.handleSystemMessage({'type': 'fontsChange'});
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: html);
+      expect(tester.getSize(find.byType(HtmlEmailView)), before);
+    }
   });
 
   group('performance', () {

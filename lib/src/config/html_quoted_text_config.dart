@@ -53,6 +53,7 @@ class HtmlQuotedTextConfig {
     this.collapse = HtmlQuoteCollapse.trailing,
     this.quoteDetectors = HtmlQuoteDetector.defaults,
     this.signatureDetectors = HtmlSignatureDetector.defaults,
+    this.messageSubject,
     this.collapseForwarded = false,
     this.collapseSignatures = false,
     this.toggleBuilder,
@@ -76,6 +77,21 @@ class HtmlQuotedTextConfig {
   /// They count as part of the message for the trailing rule, and fold
   /// only with [collapseSignatures].
   final List<HtmlSignatureDetector> signatureDetectors;
+
+  /// The subject of the shown message, decoded. Null when it is not known.
+  ///
+  /// Outlook marks a reply and a forward alike, in HTML and in plain text,
+  /// and the header it writes has the subject of the quoted message. The
+  /// prefix of this one tells them apart: `FW:`, `Fwd:` and their
+  /// translations make the quoted message a forward, which stays visible
+  /// (unless [collapseForwarded]); `Re:` and its translations make it a
+  /// quote. Without a subject, or without a prefix, the message is taken
+  /// for a forward when the text above it says nothing of its own (`FYI`,
+  /// `Please see below`); the exact rule is on `detectHtmlSections`.
+  ///
+  /// Give `HtmlAnalysisOptions.messageSubject` the same value, so the
+  /// analysis agrees with the view.
+  final String? messageSubject;
 
   /// Whether forwarded messages fold too. False by default: Gmail leaves
   /// the content under `---------- Forwarded message ---------` visible.
@@ -130,11 +146,14 @@ class HtmlQuotedTextConfig {
       : (expanded ? hideLabel : showLabel);
 
   /// Returns a copy with the given fields replaced. Set
-  /// [clearToggleBuilder] to reset [toggleBuilder] to null.
+  /// [clearMessageSubject] or [clearToggleBuilder] to reset
+  /// [messageSubject] or [toggleBuilder] to null.
   HtmlQuotedTextConfig copyWith({
     HtmlQuoteCollapse? collapse,
     List<HtmlQuoteDetector>? quoteDetectors,
     List<HtmlSignatureDetector>? signatureDetectors,
+    String? messageSubject,
+    bool clearMessageSubject = false,
     bool? collapseForwarded,
     bool? collapseSignatures,
     HtmlQuoteToggleBuilder? toggleBuilder,
@@ -147,6 +166,9 @@ class HtmlQuotedTextConfig {
     collapse: collapse ?? this.collapse,
     quoteDetectors: quoteDetectors ?? this.quoteDetectors,
     signatureDetectors: signatureDetectors ?? this.signatureDetectors,
+    messageSubject: clearMessageSubject
+        ? null
+        : messageSubject ?? this.messageSubject,
     collapseForwarded: collapseForwarded ?? this.collapseForwarded,
     collapseSignatures: collapseSignatures ?? this.collapseSignatures,
     toggleBuilder: clearToggleBuilder
@@ -158,11 +180,12 @@ class HtmlQuotedTextConfig {
     hideSignatureLabel: hideSignatureLabel ?? this.hideSignatureLabel,
   );
 
-  /// Whether [other] finds the same sections ([quoteDetectors] and
-  /// [signatureDetectors] equal).
+  /// Whether [other] finds the same sections ([quoteDetectors],
+  /// [signatureDetectors] and [messageSubject] equal).
   bool detectsLike(HtmlQuotedTextConfig other) =>
       listEquals(other.quoteDetectors, quoteDetectors) &&
-      listEquals(other.signatureDetectors, signatureDetectors);
+      listEquals(other.signatureDetectors, signatureDetectors) &&
+      other.messageSubject == messageSubject;
 
   @override
   bool operator ==(Object other) =>
@@ -171,6 +194,7 @@ class HtmlQuotedTextConfig {
           other.collapse == collapse &&
           listEquals(other.quoteDetectors, quoteDetectors) &&
           listEquals(other.signatureDetectors, signatureDetectors) &&
+          other.messageSubject == messageSubject &&
           other.collapseForwarded == collapseForwarded &&
           other.collapseSignatures == collapseSignatures &&
           (other.toggleBuilder == null) == (toggleBuilder == null) &&
@@ -184,6 +208,7 @@ class HtmlQuotedTextConfig {
     collapse,
     Object.hashAll(quoteDetectors),
     Object.hashAll(signatureDetectors),
+    messageSubject,
     collapseForwarded,
     collapseSignatures,
     toggleBuilder == null,

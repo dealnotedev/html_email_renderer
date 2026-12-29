@@ -554,7 +554,7 @@ void main() {
                   ),
                   const ColoredBox(
                     color: Color(0xffff0000),
-                    child: SizedBox(height: 20),
+                    child: FloatFlow.column(children: [SizedBox(height: 20)]),
                   ),
                 ],
               ),
@@ -570,6 +570,73 @@ void main() {
       // The second block starts at 20, under the float's lower part.
       await tester.tapAt(const Offset(50, 30));
       expect(taps, 1);
+      // The inner flow's own box ends at 20, and the float is painted after
+      // the second block.
+      final inner = tester.renderObject<RenderFloatFlow>(
+        find.byType(FloatFlow).at(1),
+      );
+      expect(inner.size.height, 20);
+      expect(
+        outer,
+        paints
+          ..rect(
+            rect: const Rect.fromLTWH(0, 20, 300, 20),
+            color: const Color(0xffff0000),
+          )
+          ..rect(
+            rect: const Rect.fromLTWH(0, 0, 100, 60),
+            color: const Color(0xff0000ff),
+          ),
+      );
+    });
+
+    testWidgets('a block that becomes a float holds and paints its own floats '
+        'again', (tester) async {
+      Future<RenderFloatFlow> pump(String? float) async {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 300,
+                child: FloatFlow.column(
+                  children: [
+                    FloatFlowItem(
+                      float: float,
+                      width: 300,
+                      clear: FloatClear.both,
+                      child: const FloatFlow.column(
+                        children: [
+                          FloatFlowItem(
+                            float: 'left',
+                            width: 100,
+                            child: ColoredBox(
+                              color: Color(0xff0000ff),
+                              child: SizedBox(width: 100, height: 60),
+                            ),
+                          ),
+                          SizedBox(height: 20),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(
+          tester.renderObject(find.byType(FloatFlow).first),
+          paintsExactlyCountTimes(#drawRect, 1),
+        );
+        return tester.renderObject(find.byType(FloatFlow).last);
+      }
+
+      expect((await pump(null)).size.height, 20);
+      expect((await pump('left')).size.height, 60);
+      expect((await pump(null)).size.height, 20);
     });
   });
 

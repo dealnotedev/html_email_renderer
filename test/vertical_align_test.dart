@@ -59,6 +59,15 @@ double _top(WidgetTester tester, String char) {
   return paragraph.localToGlobal(Offset(box.left, box.top)).dy;
 }
 
+/// An inline box whose estimated descent (4px) is not its text's.
+const _baselineBox = CssInlineBlockBaseline(
+  dryDescent: 4,
+  child: Padding(
+    padding: EdgeInsets.only(bottom: 20),
+    child: Text('Text', style: TextStyle(fontSize: 14)),
+  ),
+);
+
 void main() {
   group('inline-blocks', () {
     testWidgets('sit on the baseline by default', (tester) async {
@@ -614,6 +623,45 @@ void main() {
   });
 
   group('dry layout', () {
+    testWidgets('a box laid out twice knows both baselines', (tester) async {
+      // Fit-to-width lays a message out at two widths. A dry query for the
+      // first one got the estimate instead of the baseline Flutter had
+      // cached, which debug builds report as an error.
+      late StateSetter setWidth;
+      var width = 200.0;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setWidth = setState;
+                return SizedBox(
+                  width: width,
+                  child: Baseline(
+                    baseline: 100,
+                    baselineType: TextBaseline.alphabetic,
+                    child: _baselineBox,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final box = tester.renderObject<RenderBox>(
+        find.byType(CssInlineBlockBaseline),
+      );
+      final first = box.constraints;
+      final baseline = box.getDryBaseline(first, TextBaseline.alphabetic);
+      setWidth(() => width = 100);
+      await tester.pump();
+      expect(box.constraints, isNot(first));
+      expect(box.getDryBaseline(first, TextBaseline.alphabetic), baseline);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('inline-blocks and inline-flex boxes pass the intrinsic size '
         'checks', (tester) async {
       // Their dry baselines are those of their line boxes, of both kinds:

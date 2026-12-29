@@ -185,7 +185,8 @@ extension on HtmlImageReportRecorder {
     }
     final positions = [
       for (var i = 0; i < requests.length; i++)
-        (order[requests[i].$1] ?? 1 << 50, i),
+        // An element outside the document comes after its elements.
+        (order[requests[i].$1] ?? index, i),
     ]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2 - b.$2);
     return [for (final (_, i) in positions) requests[i].$2];
   }

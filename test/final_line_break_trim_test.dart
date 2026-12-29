@@ -66,6 +66,8 @@ void main() {
     ('<div style="white-space:pre-wrap">a<br></div>', 14),
     ('<div style="white-space:pre-wrap;font-size:30px">a<br></div>', 30),
     ('<div style="white-space:pre-wrap">a<br><br></div>', 28),
+    // Lines that begin with the box of their indentation.
+    ('<pre style="margin:0;text-indent:24px">a\nb\n</pre>', 28),
   ];
   for (final (first, height) in cases) {
     testWidgets('the break keeps its line height in $first', (tester) async {

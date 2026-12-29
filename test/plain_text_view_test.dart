@@ -667,10 +667,58 @@ void main() {
         tester,
         'See below.\n\n-----Original Message-----\nFrom: Ann\nSent: Monday\n'
         'Subject: Lunch\n\nLunch?',
-        config: folded,
+        config: const HtmlRenderConfig(
+          quotedText: HtmlQuotedTextConfig(messageSubject: 'RE: Lunch'),
+        ),
       );
       expect(find.byType(HtmlQuoteToggle), findsOneWidget);
       expect(_texts(tester), ['See below.', '\n']);
+    });
+
+    testWidgets('an Outlook forward stays visible, by its subject or its '
+        'note', (tester) async {
+      for (final separator in [
+        '________________________________',
+        '-----Original Message-----',
+      ]) {
+        for (final (note, subject, kind) in [
+          ('FYI', null, HtmlMessageSectionKind.forward),
+          ('See below.', null, HtmlMessageSectionKind.forward),
+          ('Sounds good to me.', null, HtmlMessageSectionKind.quote),
+          ('Sounds good to me.', 'FW: Lunch', HtmlMessageSectionKind.forward),
+          ('FYI', 'RE: FW: Lunch', HtmlMessageSectionKind.quote),
+        ]) {
+          final text =
+              '$note\n\n$separator\nFrom: Ann <ann@example.com>\n'
+              'Sent: Monday, March 3, 2025 10:00 AM\nTo: Bob\n'
+              'Subject: FW: Lunch\n\nLunch on Friday?\n> An older quote';
+          final reason = '$separator, $note, $subject';
+          await _show(
+            tester,
+            text,
+            key: ValueKey(reason),
+            config: HtmlRenderConfig(
+              quotedText: HtmlQuotedTextConfig(messageSubject: subject),
+            ),
+          );
+          expect(
+            find.byType(HtmlQuoteToggle),
+            kind == HtmlMessageSectionKind.quote
+                ? findsOneWidget
+                : findsNothing,
+            reason: reason,
+          );
+          final analysis = analyzeParsedEmail(
+            parsePlainTextEmail(text),
+            options: HtmlAnalysisOptions(messageSubject: subject),
+          );
+          final section = analysis.quotedSections.single;
+          expect(section.kind, kind, reason: reason);
+          expect(section.isTrailing, isTrue);
+          expect(analysis.plainTextWithoutQuotes, note, reason: reason);
+          expect(analysis.previewText, note, reason: reason);
+        }
+      }
     });
 
     testWidgets('HtmlEmailView.document of parsePlainTextEmail folds the '
@@ -777,6 +825,33 @@ void main() {
       tester.takeException();
       expect(find.text('failed'), findsOneWidget);
       expect(plainText, 'Hello there\n> quoted');
+    });
+  });
+
+  group('analysis of parsePlainTextEmail', () {
+    test('uses the sections the document recorded', () {
+      final document = parsePlainTextEmail(
+        'Thanks!\n\nOn Mon, Ann wrote:\n> Lunch?\n>> Older\n\nMore.\n-- \nBob',
+      );
+      final analysis = analyzeParsedEmail(document);
+      final quote = analysis.quotedSections.single;
+      expect(quote.detector, 'plainText');
+      expect(quote.attribution, 'On Mon, Ann wrote:');
+      expect(quote.isTrailing, isFalse);
+      expect(analysis.signatures.single.detector, 'sigDash');
+      expect(analysis.plainTextWithoutQuotes, 'Thanks!\n\nMore.\n--\nBob');
+    });
+
+    test('leaves out the sections of detectors that are not asked for', () {
+      final analysis = analyzeParsedEmail(
+        parsePlainTextEmail('Thanks!\n\n> Lunch?\n\n-- \nBob'),
+        options: const HtmlAnalysisOptions(
+          quoteDetectors: [],
+          signatureDetectors: [],
+        ),
+      );
+      expect(analysis.quotedSections, isEmpty);
+      expect(analysis.signatures, isEmpty);
     });
   });
 

@@ -5,6 +5,8 @@ import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart' as dom;
 
+import 'support/client_messages.dart';
+
 // Synthetic messages in the structure each client writes.
 
 const _gmailQuote =
@@ -20,6 +22,12 @@ const _appleReply =
     '<div>Reply text</div>'
     '<div>On Mar 3, 2025, at 10:00, Ann &lt;ann@example.com&gt; wrote:<br>'
     '</div><blockquote type="cite"><div>Original text</div></blockquote>';
+
+const _iosReply =
+    '<div dir="ltr">Reply text</div><div dir="ltr"><br><blockquote '
+    'type="cite">On 3 Mar 2025, at 10:00, Ann &lt;ann@example.com&gt; wrote:'
+    '<br><br></blockquote></div><blockquote type="cite"><div dir="ltr">'
+    'Original text</div></blockquote>';
 
 const _thunderbirdReply =
     '<div>Reply text</div>'
@@ -249,6 +257,7 @@ void main() {
         const HtmlQuotedTextConfig(collapse: HtmlQuoteCollapse.all),
         const HtmlQuotedTextConfig(quoteDetectors: []),
         const HtmlQuotedTextConfig(signatureDetectors: []),
+        const HtmlQuotedTextConfig(messageSubject: 'Re: Lunch'),
         const HtmlQuotedTextConfig(collapseForwarded: true),
         const HtmlQuotedTextConfig(collapseSignatures: true),
         const HtmlQuotedTextConfig(showLabel: 'More'),
@@ -266,6 +275,7 @@ void main() {
       const base = HtmlQuotedTextConfig();
       final copy = base.copyWith(
         collapse: HtmlQuoteCollapse.all,
+        messageSubject: 'Re: Lunch',
         collapseForwarded: true,
         collapseSignatures: true,
         toggleBuilder: builder,
@@ -283,6 +293,10 @@ void main() {
         ['a', 'b', 'c'],
       );
       expect(copy.hideSignatureLabel, 'd');
+      expect(copy.messageSubject, 'Re: Lunch');
+      expect(copy.copyWith().messageSubject, 'Re: Lunch');
+      expect(copy.copyWith(clearMessageSubject: true).messageSubject, isNull);
+      expect(copy.detectsLike(copy.copyWith(messageSubject: 'x')), isFalse);
       expect(copy.copyWith().toggleBuilder, same(builder));
       expect(copy.copyWith(clearToggleBuilder: true).toggleBuilder, isNull);
       expect(base.copyWith(), base);
@@ -607,6 +621,194 @@ void main() {
     });
   });
 
+  group('replies and forwards of mail clients', () {
+    /// Whether the original text is on screen.
+    bool showsOriginal(WidgetTester tester) =>
+        _texts(tester).any((text) => text.contains(clientOriginal));
+
+    for (final MapEntry(key: client, value: message) in {
+      ...clientForwards,
+      ...ambiguousClients,
+    }.entries) {
+      testWidgets('$client: a forward with a short note stays visible', (
+        tester,
+      ) async {
+        await _pump(tester, message('FYI'));
+        expect(_toggles, findsNothing);
+        expect(showsOriginal(tester), isTrue);
+      });
+    }
+
+    for (final MapEntry(key: client, value: message)
+        in ambiguousClients.entries) {
+      testWidgets('$client: the subject decides in the view as in the '
+          'analysis', (tester) async {
+        for (final note in ['FYI', 'Sounds good, see you on Friday.']) {
+          for (final subject in [null, 'Budget', 'FW: Budget', 'RE: Budget']) {
+            final html = message(note);
+            final analysis = analyzeHtmlEmail(
+              html,
+              options: HtmlAnalysisOptions(messageSubject: subject),
+            );
+            final controller = HtmlQuotedTextController();
+            // Everything that can fold does, so the view reports it.
+            await _pump(
+              tester,
+              html,
+              key: ValueKey((note, subject)),
+              controller: controller,
+              config: HtmlRenderConfig(
+                quotedText: HtmlQuotedTextConfig(
+                  messageSubject: subject,
+                  collapseForwarded: true,
+                ),
+              ),
+            );
+            final sections = controller.sections;
+            // A quote inside the text of a <pre> does not fold.
+            if (sections.isNotEmpty) {
+              expect(
+                sections.single.kind,
+                analysis.quotedSections.single.kind,
+                reason: '$note, $subject',
+              );
+            } else {
+              expect(html, contains('<pre>'));
+            }
+          }
+        }
+      });
+    }
+
+    testWidgets('a new subject folds or unfolds the message', (tester) async {
+      final html = ambiguousClients['Outlook on the web']!(
+        'Could you check these numbers for me?',
+      );
+      Future<void> show(String subject) => _pump(
+        tester,
+        html,
+        config: HtmlRenderConfig(
+          quotedText: HtmlQuotedTextConfig(messageSubject: subject),
+        ),
+      );
+      await show('FW: Budget');
+      expect(_toggles, findsNothing);
+      expect(showsOriginal(tester), isTrue);
+      await show('RE: Budget');
+      expect(_toggles, findsOneWidget);
+      expect(showsOriginal(tester), isFalse);
+    });
+
+    testWidgets('hidden text above a forward is no note', (tester) async {
+      await _pump(
+        tester,
+        '<div style="display:none">A preview line of some length.</div>'
+        '<div style="visibility:hidden">Another line of text.</div>'
+        '${ambiguousClients['Outlook on the web']!('FYI')}',
+      );
+      expect(_toggles, findsNothing);
+      expect(showsOriginal(tester), isTrue);
+    });
+
+    for (final client in ['iOS Mail', 'iOS Mail, header beside the text']) {
+      testWidgets('$client: one toggle with collapseForwarded', (tester) async {
+        await _pump(
+          tester,
+          clientForwards[client]!('FYI'),
+          config: const HtmlRenderConfig(
+            quotedText: HtmlQuotedTextConfig(collapseForwarded: true),
+          ),
+        );
+        expect(_toggles, findsOneWidget);
+        expect(_texts(tester), ['FYI']);
+      });
+    }
+
+    testWidgets('cite blockquotes in boxes of their own fold in a reply and '
+        'stay visible in a forward', (tester) async {
+      const reply =
+          'On 3 Mar 2025, at 10:00, Ann &lt;ann@example.com&gt; wrote:';
+      const header =
+          'Begin forwarded message:<br><br><b>From:</b> Ann<br><b>To:</b> Bob'
+          '<br><b>Subject:</b> Budget';
+      String boxes(String introduction, String first) =>
+          '<div>Sounds good.</div><div><blockquote type="cite">$introduction'
+          '<br><br>$first</blockquote></div><div><blockquote type="cite">'
+          '$clientOriginal</blockquote></div>';
+      String cells(String introduction) =>
+          '<div>Sounds good.</div><table><tr><td><blockquote type="cite">'
+          '$introduction<br>First.</blockquote></td></tr><tr><td><blockquote '
+          'type="cite">$clientOriginal</blockquote></td></tr></table>';
+      for (final html in [
+        boxes(reply, ''),
+        boxes(reply, 'First.'),
+        cells(reply),
+      ]) {
+        await _pump(tester, html, key: ValueKey(html));
+        expect(_texts(tester).join(), startsWith('Sounds good.'));
+        expect(showsOriginal(tester), isFalse, reason: html);
+        expect(_toggles, findsNWidgets(2), reason: html);
+      }
+      for (final html in [boxes(header, ''), boxes(header, 'First.')]) {
+        await _pump(tester, html, key: ValueKey(html));
+        expect(_toggles, findsNothing, reason: html);
+        expect(showsOriginal(tester), isTrue, reason: html);
+      }
+    });
+
+    testWidgets('a short answer that only contains such a word folds', (
+      tester,
+    ) async {
+      for (final note in ['Thanks for clarifying!', 'Согласен на снижение.']) {
+        await _pump(
+          tester,
+          ambiguousClients['Outlook on the web']!(note),
+          key: ValueKey(note),
+        );
+        expect(_toggles, findsOneWidget, reason: note);
+        expect(showsOriginal(tester), isFalse, reason: note);
+      }
+    });
+
+    for (final MapEntry(key: client, value: message) in clientReplies.entries) {
+      testWidgets('$client: a reply folds its history', (tester) async {
+        await _pump(tester, message('Sounds good.'));
+        expect(_toggles, findsOneWidget);
+        expect(_texts(tester).first, contains('Sounds good.'));
+        expect(showsOriginal(tester), isFalse);
+        await _tapToggle(tester);
+        expect(showsOriginal(tester), isTrue);
+      });
+    }
+
+    for (final MapEntry(key: client, value: html)
+        in interleavedReplies.entries) {
+      testWidgets('$client: answers inside the quote stay visible', (
+        tester,
+      ) async {
+        for (final collapse in [
+          HtmlQuoteCollapse.trailing,
+          HtmlQuoteCollapse.all,
+        ]) {
+          await _pump(
+            tester,
+            html,
+            key: ValueKey(collapse),
+            config: HtmlRenderConfig(
+              quotedText: HtmlQuotedTextConfig(collapse: collapse),
+            ),
+          );
+          if (collapse == HtmlQuoteCollapse.trailing) {
+            expect(_toggles, findsNothing);
+          }
+          final text = _texts(tester).join('\n');
+          expect(text, contains('First answer: on Monday.'));
+          expect(text, contains('Second answer: we do.'));
+        }
+      });
+    }
+  });
+
   group('folded content', () {
     testWidgets('is not built, so handlers of its elements are not called '
         'until it is expanded', (tester) async {
@@ -906,6 +1108,7 @@ void main() {
     for (final (name, html, quoted) in [
       ('Gmail', _gmailReply, 'Lunch on Friday?'),
       ('Apple Mail', _appleReply, 'Original text'),
+      ('iOS Mail', _iosReply, 'Original text'),
       ('Outlook for Windows', _outlookDesktopReply, 'Original text'),
       ('Outlook on the web', _outlookWebReply, 'Original text'),
       ('Thunderbird', _thunderbirdReply, 'Original text'),

@@ -647,9 +647,9 @@ class HtmlEmailController extends ChangeNotifier {
   /// [duration] with [curve] ([Duration.zero] jumps). This covers the
   /// host's vertical scroll views (nested ones too), the scroller of
   /// `HtmlOverflowStrategy.horizontalScroll`, the block scrollers of
-  /// `HtmlOverflowStrategy.scrollableBlocks` and the pinch-zoom pan
-  /// ([zoom]'s `offsetX` follows). A host's horizontal scrollable around
-  /// the view (a `PageView` of messages) never moves; under
+  /// `HtmlOverflowStrategy.adaptive` and `scrollableBlocks`, and the
+  /// pinch-zoom pan ([zoom]'s `offsetX` follows). A host's horizontal
+  /// scrollable around the view (a `PageView` of messages) never moves; under
   /// `HtmlOverflowStrategy.clip` and `fitToWidth`, content the view clips
   /// sideways is revealed only vertically.
   ///

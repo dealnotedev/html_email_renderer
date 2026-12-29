@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/painted_ink.dart';
+import 'support/perf_budget.dart';
+
 Future<void> _pump(WidgetTester tester, String html) => tester.pumpWidget(
   MaterialApp(
     home: Align(
@@ -196,6 +199,26 @@ void main() {
       expect(columnOf(tester, '2'), 8);
     });
 
+    testWidgets('a tab at the start of an aligned line keeps its text in the '
+        'block', (tester) async {
+      // Chrome: the 8 columns of the tab and one letter, 126px, aligned in
+      // the 400px block; the text after the tab ends the line.
+      const mark = '<font color="#ff0000">x</font>';
+      for (final (style, start) in const [
+        ('text-align:right', 386.0),
+        ('text-align:center', 249.0),
+        ('direction:rtl', 274.0),
+        ('text-align:left', 112.0),
+      ]) {
+        await _pump(tester, '<pre style="margin:0;$style">\t$mark</pre>');
+        final ink = (await paintedInk(tester, const [
+          Color(0xffff0000),
+        ])).single;
+        expect(ink?.left, closeTo(start, 0.34), reason: style);
+        expect(ink?.right, closeTo(start + 14, 0.34), reason: style);
+      }
+    });
+
     testWidgets('copied text keeps the tabs', (tester) async {
       String? clipboard;
       final messenger =
@@ -241,5 +264,32 @@ void main() {
       );
       expect(_paragraphs(tester).single, 'x   two  spaces');
     });
+  });
+
+  testWidgets('a long run of preserved line feeds is laid out in linear '
+      'time', (tester) async {
+    Future<Duration> pump(int lines) async {
+      await tester.pumpWidget(const SizedBox());
+      final watch = Stopwatch()..start();
+      await _pump(
+        tester,
+        '<div style="white-space:pre-line">Alpha${'\n' * lines}Bravo</div>',
+      );
+      watch.stop();
+      expect(tester.takeException(), isNull);
+      expect(_paragraphs(tester).single, 'Alpha${'\n' * lines}Bravo');
+      return watch.elapsed;
+    }
+
+    await pump(100);
+    final small = await pump(5000);
+    final large = await pump(10000);
+    // Trimming the end of the line searched the run again from each of its
+    // characters: over a second for the larger one.
+    expect(
+      large,
+      lessThan(perfBudget(small * 3 + const Duration(milliseconds: 150))),
+      reason: '5000 in $small, 10000 in $large',
+    );
   });
 }

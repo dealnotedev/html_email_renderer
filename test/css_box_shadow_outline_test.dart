@@ -339,6 +339,22 @@ void main() {
       expect(pixel(63, 20), _rgb(255, 0, 0));
       expect(pixel(80, 20), _rgb(0, 0, 255));
     });
+
+    testWidgets('also when the box can scroll on its own', (tester) async {
+      for (final style in ['width:80px', 'display:flex', 'overflow:auto']) {
+        for (final float in ['', '<div style="float:right">F</div>']) {
+          final pixel = await _render(
+            tester,
+            '<div style="margin:10px"><div style="outline:4px solid red;'
+            'height:20px;$style"></div><div style="background:#00f;'
+            'height:20px">$float</div></div>',
+          );
+          expect(pixel(50, 31), _rgb(255, 0, 0), reason: '$style $float');
+          expect(pixel(50, 33), _rgb(255, 0, 0), reason: '$style $float');
+          expect(pixel(50, 36), _rgb(0, 0, 255), reason: '$style $float');
+        }
+      }
+    });
   });
 
   group('inline outlines', () {

@@ -3,7 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../link_gestures.dart' show HtmlLinkGroupSpan;
-import '../text_wrapping.dart' show copyTextSpan;
+import '../text_wrapping.dart' show CopyAsTextSpan, copyTextSpan;
 import 'dry_baseline.dart';
 import 'inline_box_fragments.dart' show InlineBoxSpan;
 
@@ -289,6 +289,151 @@ InlineSpan _overlayText(InlineSpan root, Offset offset) {
   );
 }
 
+/// The text of a paragraph [root] as a mask for a background painted
+/// through it (`background-clip: text`): the glyphs and decoration lines of
+/// the text in [ranges] (in order; null for all of it) that is not opaque
+/// itself, drawn opaque, and everything else invisible: plain spans of the
+/// same text and layout. Text
+/// that [hideShiftedText] raised is part of the mask of its own [shift]
+/// ([textShiftsOf]) only. Null when no such text exists.
+InlineSpan? textMaskOf(
+  InlineSpan root, {
+  Offset shift = Offset.zero,
+  List<(int, int)>? ranges,
+}) {
+  var offset = 0;
+  // The first range that does not end before the text visited.
+  var range = 0;
+  bool inRange(int from, int to) {
+    if (ranges == null) return true;
+    while (range < ranges.length && ranges[range].$2 < to) {
+      range++;
+    }
+    return range < ranges.length && from >= ranges[range].$1;
+  }
+
+  var found = false;
+  InlineSpan visit(InlineSpan node, Color? color, Offset translation) {
+    if (node is! TextSpan) {
+      offset++;
+      return node;
+    }
+    final style = node.style;
+    translation = _markerOf(style)?.translation ?? translation;
+    color = originalTextColorOf(style) ?? color;
+    final text = node.text;
+    final from = offset;
+    offset += text?.length ?? 0;
+    TextStyle? drawn = style == null ? null : _invisible(style);
+    if (text != null && text.isNotEmpty) {
+      drawn ??= _invisible(const TextStyle());
+      if ((color?.a ?? 1) < 1 &&
+          translation == shift &&
+          inRange(from, offset) &&
+          // Hidden text keeps its place only.
+          !(node is CopyAsTextSpan && node.silent)) {
+        found = found || text.trim().isNotEmpty;
+        const ink = Color(0xff000000);
+        drawn = drawn.foreground != null
+            ? drawn.copyWith(foreground: Paint()..color = ink)
+            : drawn.copyWith(color: ink);
+        drawn = drawn.copyWith(decorationColor: ink);
+      }
+    }
+    final children = node.children;
+    return TextSpan(
+      text: text,
+      style: drawn,
+      locale: node.locale,
+      children: children == null
+          ? null
+          : [for (final child in children) visit(child, color, translation)],
+    );
+  }
+
+  final mask = visit(root, null, Offset.zero);
+  return found ? mask : null;
+}
+
+/// The translations of the text [hideShiftedText] made invisible in [root].
+Set<Offset> textShiftsOf(InlineSpan root) {
+  final shifts = <Offset>{};
+  root.visitChildren((span) {
+    if (span is TextSpan) {
+      if (_markerOf(span.style) case final marker?) {
+        shifts.add(marker.translation);
+      }
+    }
+    return true;
+  });
+  return shifts;
+}
+
+/// [text], spans of the text of [paragraph] with other paint, laid out as
+/// [paragraph] is, line for line. [placeholders] are the dimensions of its
+/// inline boxes ([placeholderDimensionsOf]).
+TextPainter layoutLikeParagraph(
+  RenderParagraph paragraph,
+  InlineSpan text,
+  List<PlaceholderDimensions> placeholders,
+) {
+  final constraints = paragraph.constraints;
+  final widthMatters =
+      paragraph.softWrap || paragraph.overflow == TextOverflow.ellipsis;
+  final painter = TextPainter(
+    text: text,
+    textAlign: paragraph.textAlign,
+    textDirection: paragraph.textDirection,
+    textScaler: paragraph.textScaler,
+    maxLines: paragraph.maxLines,
+    ellipsis: paragraph.overflow == TextOverflow.ellipsis ? '…' : null,
+    locale: paragraph.locale,
+    strutStyle: paragraph.strutStyle,
+    textWidthBasis: paragraph.textWidthBasis,
+    textHeightBehavior: paragraph.textHeightBehavior,
+  );
+  if (placeholders.isNotEmpty) painter.setPlaceholderDimensions(placeholders);
+  return painter..layout(
+    minWidth: constraints.minWidth,
+    maxWidth: widthMatters ? constraints.maxWidth : double.infinity,
+  );
+}
+
+/// The dimensions of [paragraph]'s inline boxes, from their dry layout
+/// under the constraints the paragraph gave them. With [painting] their
+/// sizes are read instead, which only painting may do: a host's widget may
+/// have no dry layout (`LayoutBuilder`).
+List<PlaceholderDimensions> placeholderDimensionsOf(
+  RenderParagraph paragraph, {
+  bool painting = false,
+}) => cssDryScope(() {
+  final dimensions = <PlaceholderDimensions>[];
+  for (
+    var box = paragraph.firstChild;
+    box != null;
+    box = paragraph.childAfter(box)
+  ) {
+    final span = (box.parentData! as TextParentData).span;
+    if (span == null || !box.hasSize) {
+      dimensions.add(PlaceholderDimensions.empty);
+      continue;
+    }
+    final constraints = box.constraints;
+    final size = painting ? box.size : box.getDryLayout(constraints);
+    dimensions.add(
+      PlaceholderDimensions(
+        size: size,
+        alignment: span.alignment,
+        baseline: span.baseline,
+        baselineOffset: span.alignment == PlaceholderAlignment.baseline
+            ? cssDryBaselineOf(box, constraints, span.baseline!) ?? size.height
+            : null,
+      ),
+    );
+  }
+  return dimensions;
+});
+
 /// Draws the text of the paragraph below it that [hideShiftedText] made
 /// invisible, shifted by its `vertical-align`: the paragraph's text laid
 /// out once more with the same settings, width and inline boxes, in which
@@ -360,87 +505,17 @@ class RenderShiftedTextOverlay extends RenderProxyBox {
     final paragraph = _paragraph();
     if (paragraph == null || !paragraph.hasSize) return;
     final text = paragraph.text;
-    final shifts = <Offset>{};
-    text.visitChildren((span) {
-      if (span is TextSpan) {
-        if (_markerOf(span.style) case final marker?) {
-          shifts.add(marker.translation);
-        }
-      }
-      return true;
-    });
+    final shifts = textShiftsOf(text);
     if (shifts.isEmpty) return;
-    final dimensions = _placeholders(paragraph);
-    final constraints = paragraph.constraints;
-    final widthMatters =
-        paragraph.softWrap || paragraph.overflow == TextOverflow.ellipsis;
+    final dimensions = placeholderDimensionsOf(paragraph);
     for (final shift in shifts) {
       debugLayoutCount++;
-      final painter = TextPainter(
-        text: _overlayText(text, shift),
-        textAlign: paragraph.textAlign,
-        textDirection: paragraph.textDirection,
-        textScaler: paragraph.textScaler,
-        maxLines: paragraph.maxLines,
-        ellipsis: paragraph.overflow == TextOverflow.ellipsis ? '…' : null,
-        locale: paragraph.locale,
-        strutStyle: paragraph.strutStyle,
-        textWidthBasis: paragraph.textWidthBasis,
-        textHeightBehavior: paragraph.textHeightBehavior,
-      );
-      if (dimensions.isNotEmpty) painter.setPlaceholderDimensions(dimensions);
-      painter.layout(
-        minWidth: constraints.minWidth,
-        maxWidth: widthMatters ? constraints.maxWidth : double.infinity,
-      );
-      _painters.add((shift, painter));
+      final overlay = _overlayText(text, shift);
+      _painters.add((
+        shift,
+        layoutLikeParagraph(paragraph, overlay, dimensions),
+      ));
     }
-  }
-
-  /// The dimensions of [paragraph]'s inline boxes, from their dry layout
-  /// under the constraints the paragraph gave them.
-  static List<PlaceholderDimensions> _placeholders(RenderParagraph paragraph) {
-    final dimensions = <PlaceholderDimensions>[];
-    var outermost = false;
-    assert(() {
-      if (!RenderObject.debugCheckingIntrinsics) {
-        RenderObject.debugCheckingIntrinsics = true;
-        outermost = true;
-      }
-      return true;
-    }());
-    try {
-      for (
-        var box = paragraph.firstChild;
-        box != null;
-        box = paragraph.childAfter(box)
-      ) {
-        final span = (box.parentData! as TextParentData).span;
-        if (span == null || !box.hasSize) {
-          dimensions.add(PlaceholderDimensions.empty);
-          continue;
-        }
-        final constraints = box.constraints;
-        final size = box.getDryLayout(constraints);
-        dimensions.add(
-          PlaceholderDimensions(
-            size: size,
-            alignment: span.alignment,
-            baseline: span.baseline,
-            baselineOffset: span.alignment == PlaceholderAlignment.baseline
-                ? cssDryBaselineOf(box, constraints, span.baseline!) ??
-                      size.height
-                : null,
-          ),
-        );
-      }
-    } finally {
-      assert(() {
-        if (outermost) RenderObject.debugCheckingIntrinsics = false;
-        return true;
-      }());
-    }
-    return dimensions;
   }
 
   @override

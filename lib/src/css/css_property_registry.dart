@@ -124,6 +124,11 @@ abstract final class CssPropertyRegistry {
   static final List<CssPropertyInfo> _all = List.unmodifiable(<CssPropertyInfo>[
     // Colour and background.
     CssPropertyInfo('color', inherited: true, initial: 'canvastext'),
+    CssPropertyInfo(
+      '-webkit-text-fill-color',
+      inherited: true,
+      initial: 'currentcolor',
+    ),
     CssPropertyInfo('color-scheme', inherited: true, initial: 'normal'),
     CssPropertyInfo('opacity', inherited: false, initial: '1'),
     CssPropertyInfo(
@@ -150,6 +155,13 @@ abstract final class CssPropertyRegistry {
       initial: 'padding-box',
     ),
     CssPropertyInfo('background-clip', inherited: false, initial: 'border-box'),
+    // Chrome accepts the prefixed name as an alias (long the only spelling
+    // of `background-clip: text`).
+    CssPropertyInfo(
+      '-webkit-background-clip',
+      inherited: false,
+      longhands: ['background-clip'],
+    ),
     CssPropertyInfo(
       'background',
       inherited: false,
@@ -430,6 +442,7 @@ abstract final class CssPropertyRegistry {
   static final Map<String, bool Function(String)> _grammars = {
     for (final name in const [
       'color',
+      '-webkit-text-fill-color',
       'background-color',
       'text-decoration-color',
       'border-top-color',

@@ -32,6 +32,7 @@ import '../preparation/prepare_html_email.dart';
 import '../preparation/prewarmed_cascade.dart';
 import '../rendering/builder/fragment_registry.dart';
 import '../rendering/builder/root_chunks.dart';
+import '../rendering/layout/wide_content.dart';
 import '../rendering/builder/render_diagnostics.dart';
 import '../rendering/layout/layout_nesting.dart' show layoutNestingExceeded;
 import '../rendering/fragment_targets.dart';
@@ -55,6 +56,7 @@ import 'html_email_controller.dart';
 import 'html_email_zoom.dart';
 import 'html_quoted_text_controller.dart';
 import 'quote_fold_scope.dart';
+import 'sliver/reading_place.dart';
 import 'sliver/sliver_capture.dart';
 import 'sliver/sliver_zoom.dart';
 import 'html_email_source.dart';
@@ -89,7 +91,8 @@ enum HtmlSliverKeepAlive {
 /// very long message opens as fast as its first screen. Every line, image
 /// and box sits where `HtmlEmailView` would put it, at any width, and the
 /// total extent is the same. Messages that cannot be split (floats or
-/// positioned boxes, an `overflow` other than clip, negative margins, a
+/// positioned boxes, an `overflow` other than adaptive or clip, negative
+/// margins, a body or wrapper of a fixed width that does not fit, a
 /// selector budget that ran out, fallback gutters that need the laid-out
 /// text to decide) are one chunk built exactly like `HtmlEmailView`.
 /// Fallback gutters the stylesheet decides alone are sliver padding around
@@ -103,6 +106,16 @@ enum HtmlSliverKeepAlive {
 /// the scroll offset is corrected so the visible content does not move.
 /// Unreached messages load nothing, so they make no remote requests: a
 /// sender cannot tell whether the reader scrolled to their message.
+///
+/// The reader keeps their place while a message changes (another theme,
+/// config or width, its images shown, a quote unfolded, memory pressure, a
+/// message above replaced): the first paragraph on screen stays where it
+/// is, or at the top when its own size changes, and the scroll offset
+/// follows. It is also kept, with the scroll offset, in the [PageStorage] of
+/// a scroll view under a [PageStorageKey]: a view that comes back at the
+/// same width shows the same paragraph, also while its images are loading.
+/// Give the messages of a thread stable [ValueKey]s, so that awaited ones
+/// ([SliverHtmlEmail.future]) are recognized before they arrive.
 ///
 /// Remote images: with remote images allowed, a planned message requests
 /// every remote image the whole message would request, at once, through
@@ -316,6 +329,14 @@ class SliverHtmlEmail extends StatefulWidget {
 /// with it (for example the sender block and the attachments) and are
 /// selectable with it.
 ///
+/// Another message in the same view (other HTML or text, or another
+/// prepared message or future, compared by identity) starts at the top with
+/// nothing selected; the same message keeps the reader's place (see
+/// [SliverHtmlEmail]). An offset the view opens at
+/// ([ScrollController.initialScrollOffset], or one restored from
+/// [PageStorage]) is kept while a message is awaited or prepared, with the
+/// placeholder shown meanwhile.
+///
 /// It is the same as writing:
 ///
 /// ```dart
@@ -474,10 +495,13 @@ class HtmlEmailScrollView extends StatefulWidget {
   State<HtmlEmailScrollView> createState() => _HtmlEmailScrollViewState();
 
   Widget _build(BuildContext context, _HtmlEmailScrollViewState state) {
+    // Keeps the message when a header is added or removed.
+    const key = ValueKey('message');
     final Widget message;
     if (_plain case final source?) {
       message = SliverHtmlEmail.plainText(
         source.text,
+        key: key,
         format: source.format,
         delSp: source.delSp,
         style: source.style,
@@ -489,6 +513,7 @@ class HtmlEmailScrollView extends StatefulWidget {
       );
     } else if (prepared case final prepared?) {
       message = SliverHtmlEmail.prepared(
+        key: key,
         prepared: prepared,
         config: config,
         keepAlive: keepAlive,
@@ -498,6 +523,7 @@ class HtmlEmailScrollView extends StatefulWidget {
       );
     } else if (future case final future?) {
       message = SliverHtmlEmail.future(
+        key: key,
         future: future,
         placeholderBuilder: placeholderBuilder,
         config: config,
@@ -508,6 +534,7 @@ class HtmlEmailScrollView extends StatefulWidget {
       );
     } else {
       message = SliverHtmlEmail(
+        key: key,
         html: html!,
         config: config,
         keepAlive: keepAlive,
@@ -658,11 +685,15 @@ class _Plan {
     required this.session,
     required this.plan,
     required this.builder,
+    required this.estimate,
     this.gutters = EdgeInsets.zero,
   });
 
   final int generation;
   double width;
+
+  /// The message's extent as estimated before any chunk is laid out.
+  final double estimate;
 
   /// The fallback gutters around the chunks (see
   /// [HtmlRenderConfig.fallbackHorizontalPadding]); [width] is the width
@@ -679,6 +710,10 @@ class _Plan {
   final cache = <int, Widget?>{};
   final findModels = <int, List<String>>{};
   final modelMismatches = <int>{};
+
+  /// The wide content of the chunks laid out so far, with the layout
+  /// ([RenderHtmlInkOverflowScope.layoutGeneration]) it was read from.
+  final wideContent = <int, (int, List<HtmlWideContent>)>{};
   List<int>? focusCandidates;
   bool prefetched = false;
 
@@ -702,6 +737,34 @@ class _Plan {
   /// The first chunk laid out and its offset, at the last layout.
   (int, double)? lastFirst;
 
+  /// The chunk the reader is at, for the next layout of the list: it stays
+  /// where the list has it ([stays]), or, when it is not laid out or another
+  /// chunk had its index, its top goes to [top] from the top of the viewport.
+  ({int index, double top, bool stays})? held;
+
+  /// The end of the message from the top of the viewport, when the next
+  /// layout of the list keeps that instead (the reader is after it).
+  double? heldEnd;
+
+  /// The chunk the next layout puts at the top of the viewport.
+  int? sought;
+
+  /// Whether nothing on screen has to stay in place in the next layout of
+  /// the list: the scroll view jumped.
+  bool jumped = false;
+
+  /// The list showing the chunks.
+  RenderObject? list;
+
+  /// Whether the message is laid out for the first time, in a scroll view
+  /// that is already inside it (opened at an offset).
+  bool opening = false;
+
+  /// How far the message has to reach, at most to the bottom of the viewport,
+  /// when its chunks are laid out from an estimated one: the scroll view
+  /// opened or jumped there, and no other message follows that would fill it.
+  double fills = 0;
+
   /// Laid-out extents of the chunks, for estimates. Set through
   /// [setExtent], which keeps their sums.
   final extents = <int, double>{};
@@ -717,6 +780,7 @@ class _Plan {
     // Old values still guide lazy scroll seeks. Only fresh measurements
     // can contribute to a reported exact size.
     _measuredAtWidth.clear();
+    wideContent.clear();
   }
 
   /// The sum of [extents] and of the weights of their chunks (each plus
@@ -739,7 +803,8 @@ class _Plan {
     _knownExtent += extent;
   }
 
-  bool get widthDependent => session?.widthDependent ?? true;
+  /// See [HtmlDocumentSession.holdsAt].
+  bool holdsAt(double width) => session?.holdsAt(width) ?? false;
 
   /// The estimated extent of chunk [index]: its laid-out extent, or its
   /// content's share of the laid-out chunks' extent.
@@ -749,8 +814,28 @@ class _Plan {
     return (plan.leaves[index].weight + 1) * _perWeight;
   }
 
-  double get _perWeight =>
-      _knownWeight == 0 ? 1 : math.max(0.0, _knownExtent) / _knownWeight;
+  double get _perWeight => _knownWeight == 0
+      ? estimate / _weight
+      : math.max(0.0, _knownExtent) / _knownWeight;
+
+  late final int _weight = plan.leaves.fold(
+    1,
+    (sum, leaf) => sum + leaf.weight + 1,
+  );
+
+  /// Takes over the extents of the chunks [previous] laid out, when it
+  /// split the message in the same way: they guide the estimates until the
+  /// chunks are laid out again.
+  void adoptExtents(_Plan previous) {
+    final leaves = plan.leaves;
+    final others = previous.plan.leaves;
+    if (leaves.length != others.length) return;
+    for (var i = 0; i < leaves.length; i++) {
+      if (!identical(leaves[i].nodes.first, others[i].nodes.first)) return;
+    }
+    previous.extents.forEach(setExtent);
+    _measuredAtWidth.clear();
+  }
 
   /// The estimated start of chunk [index] within the message.
   double startOf(int index) {
@@ -762,6 +847,14 @@ class _Plan {
     }
     return start;
   }
+
+  /// Where the list has the message's start, judging by the chunks it laid
+  /// out last: not at 0 when it got to them from an estimate or from the
+  /// message's end.
+  double get origin => switch (lastFirst) {
+    (final index, final offset) => offset - startOf(index),
+    null => 0,
+  };
 
   /// The chunk estimated at [offset] and its estimated start.
   (int, double) chunkAt(double offset) {
@@ -853,6 +946,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         oldWidget._plain != widget._plain ||
         !identical(oldWidget.prepared, widget.prepared) ||
         !identical(oldWidget.future, widget.future)) {
+      _message++;
+      _forgetReader();
       widget.controller?.handleNewMessage();
       _consent.withdraw();
       _consentReplan = false;
@@ -875,6 +970,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
 
   @override
   void deactivate() {
+    _storePlace();
     _listenedQuotes?.detachSectionReader(this);
     widget.controller?.suspend(this);
     super.deactivate();
@@ -883,6 +979,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
   @override
   void activate() {
     super.activate();
+    _storageFound = false;
     _listenedQuotes?.attachSectionReader(this, _requestQuotePlan);
     widget.controller?.attach(this);
   }
@@ -1112,6 +1209,33 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     }
   }
 
+  /// The wide content of the chunks laid out so far, for
+  /// [HtmlRenderReport.wideContent].
+  List<HtmlWideContent> _wideContent() {
+    if (!htmlLaysOutAtViewWidth(widget.config.overflow)) return const [];
+    final plan = _plan;
+    if (plan == null || plan.builder == null) {
+      final root = findRoot;
+      return root == null ? const [] : htmlWideContentOf(root);
+    }
+    // Read once per layout of a chunk; a chunk that scrolled away keeps
+    // what it had.
+    final known = plan.wideContent;
+    _views.forEach((index, view) {
+      final scope = view.inkScope;
+      if (scope == null || !scope.hasSize) return;
+      final generation = scope.layoutGeneration;
+      if (known[index]?.$1 == generation) return;
+      known[index] = (generation, htmlWideContentOf(scope));
+    });
+    final indexes = known.keys.toList()..sort();
+    return List.unmodifiable(
+      [
+        for (final index in indexes) ...known[index]!.$2,
+      ].take(HtmlRenderReport.maxWideContent),
+    );
+  }
+
   void _reportRender(double width, Size? size) {
     final callback = widget.config.onRenderReport;
     final diagnostics = _diagnostics;
@@ -1120,6 +1244,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final report = diagnostics.report(
       contentSize: size,
       layoutWidth: width,
+      wideContent: _wideContent(),
       images: _engine.images.recorder.report,
     );
     if (report == _lastRenderReport) return;
@@ -1159,7 +1284,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final session = plan.session;
     final segments = <HtmlFindSegment>[];
     final perWeight = plan._perWeight;
-    var top = 0.0;
+    var top = plan.origin;
     for (var index = 0; index < plan.plan.length; index++) {
       segments.add(
         HtmlFindSegment(
@@ -1606,10 +1731,214 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     }
   }
 
+  // --- The reader's place ---
+
+  /// Counts the messages shown: the reader's place in one says nothing
+  /// about the next.
+  int _message = 0;
+
+  /// Whether the last layout callback showed the placeholder of a message
+  /// that is awaited or being prepared.
+  bool _awaiting = false;
+
+  HtmlPlaceStorage? _storage;
+  bool _storageFound = false;
+  HtmlStoredPlace? _stored;
+
+  /// Another message is shown: what the reader selected in the last one is
+  /// cleared, and an [HtmlEmailScrollView] shows the new one from its top
+  /// (the scroll position of any other scroll view is its host's).
+  void _forgetReader() {
+    _storageFound = false;
+    if (_selectionState case final view?) {
+      view._selectionHost.clearAfterFrame();
+      _startAtTop();
+    } else if (selectedText != null) {
+      HtmlSelectionHost.clearRegionAfterFrame(
+        context.findAncestorStateOfType<SelectableRegionState>(),
+      );
+    }
+  }
+
+  void _startAtTop() {
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position == null || !position.hasPixels) return;
+    final from = position.pixels;
+    final top = position.hasContentDimensions ? position.minScrollExtent : 0.0;
+    if (from == top) return;
+    // The view is being built: the offset changes before this frame's
+    // layout, and the listeners, which may rebuild the host, hear of a jump
+    // (which also ends a fling) after the frame.
+    position.correctPixels(top);
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(Scrollable.maybeOf(context)?.position, position) ||
+          position.pixels != top) {
+        return;
+      }
+      position
+        ..correctPixels(from)
+        ..jumpTo(top);
+    });
+  }
+
+  /// What tells the message from the others of its scroll view in the
+  /// [PageStorage]; null while an awaited one could be any of them.
+  Object? get _placeSlot {
+    if (_selectionState != null) return HtmlEmailScrollView;
+    if (widget.key case final ValueKey<dynamic> key) return key;
+    if (_sourceHash case final source?) return source;
+    final email = document;
+    return email == null ? null : _contentHash(email);
+  }
+
+  /// A hash of the message as the host gives it, known before it is parsed;
+  /// null for a prepared or awaited one.
+  int? get _sourceHash => (widget.html ?? widget._plain?.text)?.hashCode;
+
+  /// What the reader left of this message the last time it was shown,
+  /// [width] wide, under the same [PageStorageKey].
+  HtmlStoredPlace? _storedAt(double width) {
+    if (!_storageFound && !_capturing) {
+      final slot = _placeSlot;
+      _storageFound = slot != null;
+      _storage = slot == null ? null : HtmlPlaceStorage.of(context, slot);
+      final stored = _storage?.read(context);
+      final source = stored?.source;
+      final own = source == null ? null : _sourceHash;
+      _stored = own != null && own != source ? null : stored;
+    }
+    final stored = _stored;
+    if (stored == null || (stored.width - width).abs() > 0.5) return null;
+    final email = document;
+    return email == null || stored.message == _contentHash(email)
+        ? stored
+        : null;
+  }
+
+  void _storePlace() {
+    final email = _shown;
+    if (_storage == null || email == null) return;
+    if (_sliver?._toStore(_sourceHash, _contentHash(email)) case final place?) {
+      _storage!.write(context, _stored = place);
+    }
+  }
+
+  (ParsedEmail, int)? _hashed;
+
+  /// A hash of the text of [email], the same each time it is parsed.
+  int _contentHash(ParsedEmail email) {
+    if (_hashed case (final known, final hash) when identical(known, email)) {
+      return hash;
+    }
+    var hash = 0;
+    final pending = <dom.Node>[email.root];
+    while (pending.isNotEmpty) {
+      final node = pending.removeLast();
+      if (node is dom.Text) {
+        hash = Object.hash(hash, node.data.hashCode);
+      } else {
+        pending.addAll(node.nodes);
+      }
+    }
+    _hashed = (email, hash);
+    return hash;
+  }
+
+  bool _offsetCorrected = false;
+  bool _offsetStoreScheduled = false;
+
+  /// The scroll view stores its offset when a scroll ends, and the layout may
+  /// have corrected it since. Stored again after a layout, it still belongs
+  /// to what the reader sees. (One that was never scrolled stores nothing:
+  /// it opens at the offset its host gives.)
+  void _storeOffset() {
+    if (_storage == null || _offsetStoreScheduled) return;
+    _offsetStoreScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _offsetStoreScheduled = false;
+      final position = mounted ? Scrollable.maybeOf(context)?.position : null;
+      if (position == null ||
+          !position.keepScrollOffset ||
+          position.isScrollingNotifier.value) {
+        return;
+      }
+      final scroll = position.context.storageContext;
+      final bucket = PageStorage.maybeOf(scroll);
+      final stored = bucket?.readState(scroll);
+      if (stored == position.pixels || stored == null && !_offsetCorrected) {
+        return;
+      }
+      bucket?.writeState(scroll, position.pixels);
+    });
+  }
+
+  /// The chunk of the current plan that holds what [chunk] of [from] (null:
+  /// a plan of an earlier view of the message) did, or the paragraph
+  /// [mark], for [HtmlReadingPlace.rechunked].
+  ({int? chunk, int before, int shift}) _chunkNow(
+    _Plan? from,
+    int chunk,
+    HtmlPlaceMark? mark,
+    int shift,
+  ) {
+    final plan = _plan;
+    final was = mark?.before ?? 0;
+    if (plan == null || plan.builder == null) {
+      var before = was;
+      for (var i = 0; from != null && i < chunk; i++) {
+        before += _textOfChunk(from, i).length;
+      }
+      return (chunk: null, before: before, shift: 0);
+    }
+    final leaves = plan.plan.leaves;
+    final before = from?.plan.leaves ?? leaves;
+    if (chunk >= 0 && chunk < before.length) {
+      return (
+        chunk:
+            plan.plan.chunkIndexOf(before[chunk].nodes.first) ??
+            math.min(chunk, leaves.length - 1),
+        before: was,
+        shift: 0,
+      );
+    }
+    // It was built as one piece: the chunk with the text of the paragraph,
+    // the nearest to where that was when several have it.
+    var found = (chunk: 0, before: 0, shift: 0);
+    int? nearest;
+    if (mark != null) {
+      var start = 0;
+      for (var i = 0; i < leaves.length; i++) {
+        if (nearest != null && start - was - shift > nearest) break;
+        final text = _textOfChunk(plan, i);
+        for (
+          var at = text.indexOf(mark.text);
+          at >= 0;
+          at = text.indexOf(mark.text, at + mark.text.length)
+        ) {
+          final away = (start + at - was - shift).abs();
+          if (nearest != null && away >= nearest) continue;
+          nearest = away;
+          found = (chunk: i, before: at, shift: start + at - was);
+        }
+        start += text.length;
+      }
+    }
+    return found;
+  }
+
+  static String _textOfChunk(_Plan plan, int index) =>
+      HtmlReadingPlace.comparable(
+        plan.plan.leaves[index].nodes.map((node) => node.text ?? '').join(),
+        whole: true,
+      );
+
   // --- Source ---
 
   void _sourceChanged() {
     if (!mounted) return;
+    // A message that arrived may be known from an earlier view of it.
+    _storageFound = false;
     setState(() => _epoch++);
   }
 
@@ -1682,13 +2011,15 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
 
   // --- Estimates ---
 
-  /// The extent reported before the message is built: [SliverHtmlEmail
+  /// The extent reported before the message is built: the one it had when
+  /// the reader left it ([_storedAt]), [SliverHtmlEmail
   /// .estimatedExtent], or its text set in lines of `baseFontSize` at half
   /// an em per character across [width], plus a line for each block break
   /// (paragraph, line break, division, list item, table row), at least one
   /// line. The text and breaks are counted in the parsed message when there
   /// is one, else in the HTML (outside its tags). Cached per message.
   double _estimate(double width) {
+    if (_storedAt(width) case final stored?) return stored.extent;
     final declared = widget.estimatedExtent;
     if (declared != null) return declared;
     final config = widget.config;
@@ -1888,8 +2219,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
 
   Widget _buildMessage() {
     final message = _DeferredMessage(
+      state: this,
       estimate: _estimate,
-      epoch: () => _epoch,
       inputs: _widgetInputs,
       builder: _layout,
       onLayout: _tracksSize ? _messageLayout : null,
@@ -1929,6 +2260,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     if (callback == _lastCallback) _engine.invalidate();
     _lastCallback = callback;
     _shown = null;
+    _awaiting = false;
     final requested = _layoutRequests.isNotEmpty;
     if (!reach.prepare && !requested) return const _Nothing();
     final parse = widget.config.onRenderReport != null && _lastDocument == null
@@ -1941,6 +2273,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       final builder =
           widget.placeholderBuilder ??
           widget.config.preparation?.placeholderBuilder;
+      _awaiting = true;
       _dropPlan();
       return SliverToBoxAdapter(
         child: builder == null ? const SizedBox.shrink() : builder(context),
@@ -1980,7 +2313,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     // around the chunks; gutters that need the laid-out text (a side the
     // estimate leaves open) need the whole message, as the view lays it
     // out.
-    final gutters = config.overflow != HtmlOverflowStrategy.clip
+    final gutters = !htmlSplitsUnder(config.overflow)
         ? null
         : config.fallbackHorizontalPadding > 0
         ? _gutters(document, reach.width)
@@ -2001,7 +2334,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       _dropPlan();
       content = _singleChunk(
         context,
-        config.overflow == HtmlOverflowStrategy.clip
+        htmlSplitsUnder(config.overflow)
             ? HtmlSingleChunkReason.fallbackPadding
             : HtmlSingleChunkReason.overflow,
       );
@@ -2014,6 +2347,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     }
     content = HtmlDocumentHostBuilders(config: config, child: content);
     return Directionality(
+      // Another message starts with chunks of its own.
+      key: ValueKey(_message),
       textDirection: config.effectiveDocumentDirection,
       child: config.zoom != null
           ? content
@@ -2168,7 +2503,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         cached.generation == generation &&
         cached.gutters == gutters) {
       if (cached.width == width ||
-          (!cached.widthDependent && media == cached.media)) {
+          (cached.holdsAt(width) && media == cached.media)) {
         cached.setWidth(width);
         if (prefetch) _prefetchPlan(cached);
         return cached.content;
@@ -2183,6 +2518,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
         generation,
         media,
         gutters,
+        previous: cached,
         prefetch: prefetch,
       ).content;
     } finally {
@@ -2196,6 +2532,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     int generation,
     HtmlMediaSignature media,
     EdgeInsets gutters, {
+    required _Plan? previous,
     required bool prefetch,
   }) {
     _didPlan();
@@ -2238,8 +2575,10 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       session: session,
       plan: chunks,
       builder: builder,
+      estimate: _estimate(width + gutters.horizontal),
       gutters: gutters,
     )..onLaidOut = () => _laidOut(plan);
+    if (previous != null) plan.adoptExtents(previous);
     if (builder == null) {
       // One chunk: the whole message, exactly as the view builds it.
       plan.content = _singleChunk(context, chunks.reason!);
@@ -2682,6 +3021,12 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       if (round == 0 && duration != Duration.zero) {
         await position.animateTo(clamped, duration: duration, curve: curve);
       } else {
+        if (box == null) {
+          // The chunk is put there whatever the list has at that offset.
+          _plan
+            ?..sought = index
+            ..list?.markNeedsLayout();
+        }
         position.jumpTo(clamped);
       }
       await SchedulerBinding.instance.endOfFrame;
@@ -2956,12 +3301,22 @@ class _ChunkDelegate extends SliverChildBuilderDelegate {
   ) {
     final leaves = plan.plan.leaves;
     if (leaves.isEmpty) return null;
-    // The laid-out chunks, and the others in proportion to their content.
+    // The laid-out chunks, and the others in proportion to their content:
+    // to that of the ones laid out now, when they are the first.
+    double? per;
+    if (plan._knownWeight == 0) {
+      var weight = 0;
+      for (var i = firstIndex; i <= lastIndex; i++) {
+        weight += leaves[i].weight + 1;
+      }
+      per = (trailingScrollOffset - leadingScrollOffset) / weight;
+    }
     var total = trailingScrollOffset;
     for (var i = lastIndex + 1; i < leaves.length; i++) {
-      total += plan.estimateOf(i);
+      total += per == null ? plan.estimateOf(i) : (leaves[i].weight + 1) * per;
     }
-    return total;
+    // The first chunk may be a rounding error above the start.
+    return math.max(total, trailingScrollOffset - leadingScrollOffset);
   }
 }
 
@@ -3003,11 +3358,16 @@ typedef _FramePaint = ({
 class _RenderChunkList extends RenderSliverList implements HtmlChunkFillHost {
   _RenderChunkList({
     required super.childManager,
-    required this.plan,
+    required _Plan plan,
     required this.state,
-  });
+  }) : _plan = plan {
+    plan.list = this;
+  }
 
-  _Plan plan;
+  _Plan get plan => _plan;
+  _Plan _plan;
+  set plan(_Plan value) => (_plan = value).list = this;
+
   _SliverHtmlEmailState state;
 
   /// The frame backgrounds of the chunks ([HtmlChunkFill]), painted before
@@ -3166,13 +3526,31 @@ class _RenderChunkList extends RenderSliverList implements HtmlChunkFillHost {
 
   @override
   void performLayout() {
-    _jumpIfFar();
+    if (plan.held != null || plan.heldEnd != null) {
+      if (_holdChunk()) return;
+    } else if (_jumpIfFar()) {
+      _estimated = true;
+    }
     // The first chunk laid out before this layout, and where.
-    final anchor = firstChild;
+    var anchor = firstChild;
     final anchorOffset = anchor == null ? null : childScrollOffset(anchor);
     super.performLayout();
-    if (_keepAnchorInPlace(anchor, anchorOffset)) return;
-    if (_keepContentAtFirstChunk()) return;
+    if (_estimated && plan.fills > 0) {
+      if (_fillViewport()) return;
+      anchor = null;
+    }
+    _estimated = false;
+    if (_keepAnchorInPlace(anchor, anchorOffset) ||
+        _keepContentAtFirstChunk() ||
+        geometry?.scrollOffsetCorrection != null) {
+      if (geometry != null && !(plan.jumped && _nearStart)) return;
+      // The first chunk was not where the estimates had it. After a jump
+      // nothing on screen has to stay in place: the offset does, and the
+      // chunks are laid out from the first one. So they are when the scroll
+      // view cannot scroll back as far as they moved.
+      collectGarbage(childCount, 0);
+      super.performLayout();
+    }
     var child = firstChild;
     while (child != null) {
       if (child.hasSize) plan.setExtent(indexOf(child), paintExtentOf(child));
@@ -3190,6 +3568,151 @@ class _RenderChunkList extends RenderSliverList implements HtmlChunkFillHost {
       ..firstLaidOut = firstChild == null ? null : indexOf(firstChild!)
       ..lastLaidOut = lastChild == null ? null : indexOf(lastChild!)
       ..onLaidOut?.call();
+  }
+
+  /// Lays the chunk the reader is at ([_Plan.held]) out where it was on
+  /// screen, or the last chunk to end where the message did
+  /// ([_Plan.heldEnd]). The chunks before it end there, whatever their
+  /// extents are now, so a change of theirs moves nothing on screen; the
+  /// scroll offset is corrected when they do not fit into the room before
+  /// it. Returns whether it was.
+  bool _holdChunk() {
+    final held = plan.held;
+    final end = plan.heldEnd;
+    plan
+      ..held = null
+      ..heldEnd = null;
+    if (held == null && end == null) return false;
+    final index = held?.index ?? plan.plan.length - 1;
+    final box = constraints.asBoxConstraints();
+    var start = constraints.scrollOffset + (held?.top ?? end!);
+    var chunk = firstChild;
+    var children = 0;
+    while (chunk != null && indexOf(chunk) != index) {
+      children++;
+      chunk = childAfter(chunk);
+    }
+    if (chunk == null) {
+      if (children > 0) collectGarbage(children, 0);
+      if (!addInitialChild(index: index, layoutOffset: start)) return false;
+      chunk = firstChild!;
+    }
+    void place(RenderBox child, double offset) =>
+        (child.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset =
+            offset;
+    if (held != null) {
+      if (held.stays) start = childScrollOffset(chunk) ?? start;
+    } else {
+      chunk.layout(box, parentUsesSize: true);
+      final extent = paintExtentOf(chunk);
+      plan.setExtent(index, extent);
+      start -= extent;
+    }
+    place(chunk, start);
+    for (
+      var before = childBefore(chunk);
+      before != null;
+      before = childBefore(before)
+    ) {
+      before.layout(box, parentUsesSize: true);
+      start -= paintExtentOf(before);
+      place(before, start);
+    }
+    final first = indexOf(firstChild!);
+    final double shift;
+    if (first == 0) {
+      shift = -start;
+    } else if (start < 0) {
+      shift = plan.startOf(first) - start;
+    } else {
+      return false;
+    }
+    if (shift.abs() <= precisionErrorTolerance) return false;
+    _shiftChunks(shift);
+    _correct(shift);
+    return geometry != null;
+  }
+
+  /// Corrects the scroll offset [by] the distance the chunks were moved, or
+  /// as much of it as does not scroll before the start of the scroll view.
+  /// When that is nothing, there is no geometry: they are laid out again.
+  void _correct(double by) {
+    final correction = math.max(by, -_scrolled(this, constraints));
+    geometry = correction.abs() <= precisionErrorTolerance
+        ? null
+        : SliverGeometry(scrollOffsetCorrection: correction);
+  }
+
+  /// Chunks laid out on the way up to the scroll offset may be dropped again
+  /// in the same layout: their extents are remembered here.
+  @override
+  RenderBox? insertAndLayoutLeadingChild(
+    BoxConstraints childConstraints, {
+    bool parentUsesSize = false,
+  }) {
+    final child = super.insertAndLayoutLeadingChild(
+      childConstraints,
+      parentUsesSize: parentUsesSize,
+    );
+    if (child != null) plan.setExtent(indexOf(child), paintExtentOf(child));
+    return child;
+  }
+
+  void _shiftChunks(double by) {
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+      if (data.layoutOffset case final offset?) data.layoutOffset = offset + by;
+    }
+  }
+
+  /// Whether the scroll offset is near enough to the first chunk to lay the
+  /// chunks out from it.
+  bool get _nearStart {
+    final c = constraints;
+    return c.scrollOffset + c.cacheOrigin <=
+        c.viewportMainAxisExtent + c.remainingCacheExtent;
+  }
+
+  /// Where the chunks laid out have the start of the message ([_Plan
+  /// .origin]).
+  double get _origin => switch (firstChild) {
+    final first? =>
+      (childScrollOffset(first) ?? 0) - plan.startOf(indexOf(first)),
+    null => 0,
+  };
+
+  /// Whether the chunks laid out start at an estimated one ([_jumpIfFar]).
+  bool _estimated = false;
+
+  /// The chunk estimated at the scroll offset may be nearer to the end of
+  /// the message than the offset is: the message would end above the bottom
+  /// of the viewport ([_Plan.fills]). This lays the last chunks out to end
+  /// there. When that is more than twice as far as the message is long,
+  /// judging by them, the offset is corrected to the end of the message.
+  /// Returns whether the scroll offset is corrected.
+  bool _fillViewport() {
+    if (geometry?.scrollOffsetCorrection != null) return true;
+    final last = lastChild;
+    if (last == null ||
+        indexOf(last) != plan.plan.length - 1 ||
+        indexOf(firstChild!) == 0) {
+      return false;
+    }
+    final bottom = math.min(
+      constraints.scrollOffset + constraints.viewportMainAxisExtent,
+      plan.fills,
+    );
+    final short = bottom - childScrollOffset(last)! - paintExtentOf(last);
+    if (short <= precisionErrorTolerance) return false;
+    _shiftChunks(short);
+    super.performLayout();
+    final extent = plan.startOf(plan.plan.length);
+    if (geometry?.scrollOffsetCorrection == null && bottom > 2 * extent) {
+      final back = math.max(extent - bottom, -constraints.scrollOffset);
+      _shiftChunks(back);
+      _correct(back);
+    }
+    return geometry?.scrollOffsetCorrection != null;
   }
 
   /// Scrolling up to the first chunk, [RenderSliverList] may find that the
@@ -3212,7 +3735,7 @@ class _RenderChunkList extends RenderSliverList implements HtmlChunkFillHost {
     if (data.keptAlive || offset == null) return false;
     final moved = offset - anchorOffset;
     if (moved.abs() <= precisionErrorTolerance) return false;
-    geometry = SliverGeometry(scrollOffsetCorrection: moved);
+    _correct(moved);
     return true;
   }
 
@@ -3250,38 +3773,49 @@ class _RenderChunkList extends RenderSliverList implements HtmlChunkFillHost {
           ? 0.0
           : data.layoutOffset! - was;
     }
-    geometry = SliverGeometry(scrollOffsetCorrection: -was);
+    _correct(-was);
     return true;
   }
 
+  /// The most chunks laid out on the way to the offset a scroll view opens
+  /// at.
+  static const _maxChunksToOffset = 128;
+
   /// Starts at the chunk estimated at the scroll offset when it is more
-  /// than a viewport away from the chunks laid out.
-  void _jumpIfFar() {
+  /// than a viewport away from the chunks laid out. A scroll view opened at
+  /// an offset ([_Plan.opening]) lays out the chunks before it when they are
+  /// few, to show exactly what the whole message shows there. Returns
+  /// whether the chunks start at an estimated one.
+  bool _jumpIfFar() {
     final c = constraints;
     final count = plan.plan.length;
-    if (count < 2) return;
+    if (count < 2) return false;
     final target = math.max(0.0, c.scrollOffset + c.cacheOrigin);
     final far = c.viewportMainAxisExtent + c.remainingCacheExtent;
     var children = 0;
+    if (plan.jumped && target > far) _shiftChunks(-_origin);
     final first = firstChild;
     if (first != null) {
       final last = lastChild!;
       final start = childScrollOffset(first);
       final end = childScrollOffset(last);
-      if (start == null || end == null || !last.hasSize) return;
+      if (start == null || end == null || !last.hasSize) return false;
       if (target <= end + paintExtentOf(last) + far && target + far >= start) {
-        return;
+        return false;
       }
       for (var child = first; ; child = childAfter(child)!) {
         children++;
         if (identical(child, last)) break;
       }
     } else if (target <= far) {
-      return;
+      return false;
     }
     final (index, offset) = plan.chunkAt(target);
+    if (first == null && plan.opening && index <= _maxChunksToOffset) {
+      return false;
+    }
     if (children > 0) collectGarbage(children, 0);
-    addInitialChild(index: index, layoutOffset: offset);
+    return addInitialChild(index: index, layoutOffset: offset);
   }
 }
 
@@ -3575,18 +4109,18 @@ class _ChunkSelectionDelegate extends HtmlSelectionDelegate {
 
 class _DeferredMessage extends AbstractLayoutBuilder<_Reach> {
   const _DeferredMessage({
+    required this.state,
     required this.estimate,
-    required this.epoch,
     required this.inputs,
     required this.builder,
     this.onLayout,
     this.measureLayout = false,
   });
 
+  final _SliverHtmlEmailState state;
   final double Function(double width) estimate;
   final void Function(Duration elapsed)? onLayout;
   final bool measureLayout;
-  final int Function() epoch;
 
   /// The widget's inputs: the callback runs again only when they change
   /// (or the reach, or a dependency of the layout context).
@@ -3601,7 +4135,7 @@ class _DeferredMessage extends AbstractLayoutBuilder<_Reach> {
 
   @override
   _RenderDeferredMessage createRenderObject(BuildContext context) =>
-      _RenderDeferredMessage(estimate, epoch, onLayout, measureLayout);
+      _RenderDeferredMessage(state, estimate, onLayout, measureLayout);
 
   @override
   void updateRenderObject(
@@ -3609,12 +4143,37 @@ class _DeferredMessage extends AbstractLayoutBuilder<_Reach> {
     _RenderDeferredMessage renderObject,
   ) {
     renderObject
+      ..state = state
       ..estimate = estimate
-      ..epoch = epoch
       ..onLayout = onLayout
       ..measureLayout = measureLayout;
   }
 }
+
+ScrollPosition? _positionOf(RenderObject sliver) =>
+    switch (RenderAbstractViewport.maybeOf(sliver)) {
+      RenderViewportBase(offset: final ScrollPosition position) => position,
+      _ => null,
+    };
+
+/// How far the scroll view around [sliver] is scrolled from its start, in
+/// the pixels of the constraints [c] of [sliver]; 0 when it is scrolled past
+/// it ([BouncingScrollPhysics]).
+double _scrolled(RenderObject sliver, SliverConstraints c) {
+  final position = _positionOf(sliver);
+  if (c.scrollOffset > 0 ||
+      position == null ||
+      position.viewportDimension <= 0) {
+    return c.precedingScrollExtent + c.scrollOffset;
+  }
+  return math.max(0.0, position.pixels) *
+      c.viewportMainAxisExtent /
+      position.viewportDimension;
+}
+
+/// What follows a message in its viewport: nothing, only other slivers (a
+/// footer), or another message.
+enum _Following { nothing, other, message }
 
 class _RenderDeferredMessage extends RenderSliver
     with
@@ -3622,24 +4181,92 @@ class _RenderDeferredMessage extends RenderSliver
         RenderObjectWithLayoutCallbackMixin,
         RenderAbstractLayoutBuilderMixin<_Reach, RenderSliver> {
   _RenderDeferredMessage(
+    this.state,
     this.estimate,
-    this.epoch,
     this.onLayout,
     this.measureLayout,
   );
 
+  _SliverHtmlEmailState state;
   double Function(double width) estimate;
-  int Function() epoch;
   void Function(Duration elapsed)? onLayout;
   bool measureLayout;
 
   bool _reached = false;
   bool _prepare = false;
+
+  /// The extent reported last, estimated or real.
   double? _lastExtent;
-  int? _epochSeen;
+
+  /// The height of the viewport at the last layout, in the pixels of the
+  /// scroll view and in those of the message, which a zoom scales.
+  double _lastViewport = 0;
+  double _lastViewportExtent = 0;
+
+  /// [_lastViewportExtent] when this frame's layout started, and how much the
+  /// scroll view had after the message then, in its own pixels; null before
+  /// its first layout.
+  double _startViewportExtent = 0;
+  double? _startAfter;
+
+  /// Whether the user had scrolled past the end when this layout started.
+  bool _overscrolled = false;
+
+  /// The scroll offset and width of the last layout, and where the message
+  /// was in the scroll view: the top of the viewport from its start
+  /// (negative below it), and what comes before it.
+  double? _lastOffset;
+  double? _lastWidth;
+  double _lastPosition = 0;
+  double _lastPreceding = 0;
 
   /// Whether the last layout found the viewport past the message's end.
   bool _wasAbove = false;
+
+  /// Whether nothing on screen in the last frame has to stay in place: the
+  /// scroll view was just opened, scrolled by a viewport or more, or sent to
+  /// its top.
+  bool _jumped = false;
+
+  /// Whether something in the message changed since the last layout (it was
+  /// not only scrolled).
+  bool _changed = false;
+
+  /// The message laid out last, as [_SliverHtmlEmailState._message] counts;
+  /// null before one is, while its placeholder shows too.
+  int? _message;
+
+  /// Whether this layout is the first of [_message].
+  bool _opening = false;
+
+  /// The reader's place while the message changes: found again after the
+  /// layout, and the scroll offset corrected by the distance it moved. While
+  /// images are on their way it is kept until the reader scrolls.
+  HtmlReadingPlace? _place;
+  _Plan? _placePlan;
+  double _placeOffset = 0;
+
+  /// Whether this layout keeps the end of the message in place instead: the
+  /// message is above the viewport, or what the reader sees comes after it.
+  bool _keepsEnd = false;
+
+  /// Whether this frame's first layout is done. The others are for scroll
+  /// offsets corrected by this message or another, and keep to what the
+  /// first one decided.
+  bool _laidOutInFrame = false;
+
+  /// The corrections of this frame, limited in case two messages of a thread
+  /// cannot both have what they need.
+  int _corrections = 0;
+
+  /// The room kept below the message while images are on their way that
+  /// will make it longer again: it goes as the reader scrolls out of it.
+  double _spare = 0;
+
+  /// The extent kept free for a message that is awaited, so that the scroll
+  /// offset asked for stays in range until it arrives, and which one it is.
+  double? _awaitedExtent;
+  int? _awaited;
 
   @override
   _Reach get layoutInfo => (
@@ -3653,6 +4280,18 @@ class _RenderDeferredMessage extends RenderSliver
     if (child.parentData is! SliverPhysicalParentData) {
       child.parentData = SliverPhysicalParentData();
     }
+  }
+
+  @override
+  void markNeedsLayout() {
+    _changed = true;
+    super.markNeedsLayout();
+  }
+
+  @override
+  void scheduleLayoutCallback() {
+    _changed = true;
+    super.scheduleLayoutCallback();
   }
 
   /// Whether the sliver lies within one viewport of the cache region.
@@ -3670,63 +4309,450 @@ class _RenderDeferredMessage extends RenderSliver
         RenderAbstractViewport.defaultCacheExtent + c.viewportMainAxisExtent;
   }
 
+  ScrollPosition? get _position => _positionOf(this);
+
+  /// How much further the scroll view scrolled at its last layout, in the
+  /// message's pixels; null before its first.
+  double? get _room {
+    final position = _position;
+    if (position == null ||
+        !position.hasContentDimensions ||
+        position.viewportDimension <= 0) {
+      return null;
+    }
+    return (position.maxScrollExtent - position.pixels) *
+        constraints.viewportMainAxisExtent /
+        position.viewportDimension;
+  }
+
+  /// Whether the scroll view is scrolled to its start.
+  bool get _atTop {
+    final position = _position;
+    return position == null ||
+        !position.hasContentDimensions ||
+        position.pixels <= position.minScrollExtent;
+  }
+
+  /// Whether the scroll view was scrolled to its end.
+  bool get _atEnd => (_room ?? double.infinity).abs() < 0.5;
+
+  /// What comes after this message in its viewport.
+  _Following get _following {
+    var following = _Following.nothing;
+    RenderObject node = this;
+    for (
+      var parent = node.parent;
+      parent is RenderSliver || parent is RenderViewportBase;
+      parent = node.parent
+    ) {
+      final data = node.parentData;
+      if (data is ContainerParentDataMixin<RenderSliver>) {
+        for (var next = data.nextSibling; next != null;) {
+          if (_holdsMessage(next)) return _Following.message;
+          following = _Following.other;
+          next = (next.parentData! as ContainerParentDataMixin<RenderSliver>)
+              .nextSibling;
+        }
+      }
+      if (parent is RenderViewportBase) break;
+      node = parent!;
+    }
+    return following;
+  }
+
+  static bool _holdsMessage(RenderSliver sliver) {
+    if (sliver is _RenderDeferredMessage) return true;
+    var holds = false;
+    sliver.visitChildren((child) {
+      holds = holds || child is RenderSliver && _holdsMessage(child);
+    });
+    return holds;
+  }
+
+  /// Whether the message is built now, estimated to be [estimate] high.
+  bool _reaches(SliverConstraints c, double estimate) {
+    if (c.remainingCacheExtent <= 0) return false;
+    final above = c.scrollOffset > 0 && c.scrollOffset >= estimate - _tolerance;
+    // A scroll view that opens or jumps past the end of a message shows what
+    // its offset says: the message above is built, and the offset corrected
+    // for its real extent, as the reader scrolls towards it.
+    if (c.scrollOffset + c.cacheOrigin < estimate && !(above && _jumped)) {
+      return true;
+    }
+    // The estimate of the last message may be short of the offset.
+    return above && _following != _Following.message;
+  }
+
+  /// The top of the viewport from the start of the message, negative when
+  /// that is below it.
+  double _positionIn(SliverConstraints c) => c.scrollOffset > 0
+      ? c.scrollOffset
+      : math.min(0, _scrolled(this, c) - c.precedingScrollExtent);
+
+  /// Before the message changes: finds the reader's place in it.
+  void _startLayout(SliverConstraints c) {
+    // Nobody reads an offscreen capture.
+    if (state._capturing) return;
+    _laidOutInFrame = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _laidOutInFrame = false;
+      _jumped = false;
+      _corrections = 0;
+    });
+    final last = _lastOffset;
+    final scrolled = (_positionIn(c) - _lastPosition).abs();
+    _jumped =
+        last == null ||
+        // Of the higher one: a zoom shows less of the message, and may move
+        // its top by more than that to what was on screen further down.
+        scrolled >= math.max(c.viewportMainAxisExtent, _lastViewportExtent) ||
+        scrolled > _tolerance &&
+            c.userScrollDirection == ScrollDirection.idle &&
+            _atTop;
+    final changed = _changed || c.crossAxisExtent != _lastWidth;
+    final extent = _lastExtent;
+    _startViewportExtent = _lastViewportExtent;
+    final position = _position;
+    _startAfter =
+        extent != null &&
+            position != null &&
+            position.hasContentDimensions &&
+            _startViewportExtent > 0
+        ? position.maxScrollExtent +
+              _lastViewport -
+              (_lastPreceding + extent) * _lastViewport / _startViewportExtent
+        : null;
+    // Out of range by a user's overscroll only: a scroll position at rest
+    // is there because of the layout, or asked for more than there is.
+    _overscrolled =
+        c.userScrollDirection != ScrollDirection.idle && (_room ?? 0) < -0.5;
+    final inside = c.scrollOffset > 0;
+    _keepsEnd =
+        extent != null &&
+        (_wasAbove && !_jumped && (inside || !_atTop) ||
+            inside && _jumped && last != null && _atEnd ||
+            inside &&
+                c.scrollOffset >= extent - _tolerance &&
+                _following != _Following.nothing);
+    if (_message != state._message) {
+      _place = null;
+      return;
+    }
+    if (_place != null && (c.scrollOffset - _placeOffset).abs() < _tolerance) {
+      return;
+    }
+    _place = null;
+    if (!changed || last == null || c.scrollOffset <= 0 || _keepsEnd) return;
+    invokeLayoutCallback<SliverConstraints>((c) {
+      _place = HtmlReadingPlace.read(
+        this,
+        top: c.scrollOffset - last,
+        extent: c.viewportMainAxisExtent,
+      );
+    });
+    _placePlan = state._plan;
+    // Past the last paragraph, the reader looks at what follows.
+    if ((_place?.marks.isEmpty ?? true) &&
+        c.scrollOffset + c.viewportMainAxisExtent > _lastExtent! + 1 &&
+        _following != _Following.nothing) {
+      _place = null;
+      _keepsEnd = true;
+    }
+  }
+
+  /// The least distance corrected.
+  static const _tolerance = 0.01;
+
   @override
   void performLayout() {
     final c = constraints;
     assert(_checkDirection(c));
-    final estimate = _lastExtent ?? this.estimate(c.crossAxisExtent);
-    if (!_reached &&
-        c.remainingCacheExtent > 0 &&
-        c.scrollOffset + c.cacheOrigin < estimate) {
-      _reached = true;
-    }
+    final repeated = _laidOutInFrame;
+    if (!repeated) _startLayout(c);
+    final estimate = _reached && _lastExtent != null
+        ? _lastExtent!
+        : this.estimate(c.crossAxisExtent);
+    if (!_reached) _reached = _reaches(c, estimate);
     if (!_prepare) _prepare = _reached || _near(c, estimate);
     runLayoutCallback();
     final child = this.child;
     if (!_reached || child == null) {
-      geometry = _estimated(c, estimate);
-      _wasAbove =
-          c.scrollOffset > 0 &&
-          c.scrollOffset >= estimate - precisionErrorTolerance;
+      _finish(c, _estimated(c, estimate));
+      return;
+    }
+    if (state._awaiting) {
+      _finish(c, _layOutPlaceholder(c, child));
       return;
     }
     final watch = measureLayout ? (Stopwatch()..start()) : null;
+    final plan = state._plan;
+    if (_message != state._message) _open(c, plan);
+    final chunk = _place?.chunk;
+    if (_place case final place? when !identical(plan, _placePlan)) {
+      _place = place.rechunked(
+        (chunk, mark, shift) => state._chunkNow(_placePlan, chunk, mark, shift),
+      );
+      _placePlan = plan;
+    }
+    if (plan?.sought case final sought?) {
+      plan!
+        ..sought = null
+        ..held = (index: sought, top: 0, stays: false);
+      _place = null;
+      _keepsEnd = false;
+    } else if (!repeated || _opening) {
+      if (_keepsEnd) {
+        plan?.heldEnd = (_lastExtent ?? estimate) - c.scrollOffset;
+      } else if (_place case final place? when place.chunk >= 0) {
+        plan?.held = (
+          index: place.chunk,
+          top: place.chunkTop,
+          stays: place.chunk == chunk,
+        );
+      } else if (_jumped && c.scrollOffset > 0) {
+        plan?.fills = switch (_following) {
+          _Following.nothing => double.infinity,
+          // Where the scroll view had it, for what was in view below it.
+          _Following.other =>
+            _lastExtent ??
+                state._storedAt(c.crossAxisExtent)?.extent ??
+                double.infinity,
+          _Following.message => 0,
+        };
+      }
+    }
+    plan?.jumped = _jumped && !repeated;
+    child.layout(c, parentUsesSize: true);
+    plan
+      ?..held = null
+      ..heldEnd = null
+      ..jumped = false;
+    final g = child.geometry!;
+    if (g.scrollOffsetCorrection case final correction?) {
+      // The chunks move by as much, and the end of the message with them.
+      _lastExtent = (_lastExtent ?? estimate) + correction;
+      _correct(correction);
+      return;
+    }
+    if (_finish(c, g)) onLayout?.call(watch?.elapsed ?? Duration.zero);
+  }
+
+  /// The first layout of a message, in a viewport that may be inside it: at
+  /// the place the reader left, if they come back to it, else at the scroll
+  /// offset.
+  void _open(SliverConstraints c, _Plan? plan) {
+    _message = state._message;
+    _opening = true;
+    _spare = 0;
+    if (_keepsEnd || c.scrollOffset <= 0) return;
+    final stored = state._storedAt(c.crossAxisExtent);
+    if (stored != null && (stored.offset - c.scrollOffset).abs() < 1) {
+      if (stored.place case final place?) {
+        _place = place;
+        _placePlan = null;
+        return;
+      }
+      if (stored.offset >= stored.extent - _tolerance) {
+        // They were at what follows the message.
+        _keepsEnd = true;
+        _lastExtent = stored.extent;
+        return;
+      }
+    }
+    plan?.opening = true;
+  }
+
+  /// Lays the placeholder of an awaited message out. The offset the scroll
+  /// view was opened at (or jumped to, or restored) belongs to the message:
+  /// it is kept in range, with the placeholder at the top of the viewport.
+  SliverGeometry _layOutPlaceholder(SliverConstraints c, RenderSliver child) {
+    if (_awaited != state._message) {
+      _awaited = state._message;
+      _awaitedExtent = null;
+    }
     child.layout(c, parentUsesSize: true);
     final g = child.geometry!;
-    if (g.scrollOffsetCorrection != null) {
-      geometry = g;
-      return;
+    final end = c.scrollOffset + c.viewportMainAxisExtent;
+    var awaited = math.max(
+      _awaitedExtent ?? 0.0,
+      state._storedAt(c.crossAxisExtent)?.extent ?? 0.0,
+    );
+    if (c.scrollOffset > 0 &&
+        end > math.max(g.scrollExtent, awaited) + precisionErrorTolerance &&
+        c.userScrollDirection == ScrollDirection.idle &&
+        _following != _Following.message) {
+      final position = _position;
+      if (position == null ||
+          !position.hasContentDimensions ||
+          position.pixels > position.maxScrollExtent) {
+        awaited = end;
+      }
     }
-    final epoch = this.epoch();
-    final changed = epoch != _epochSeen;
-    _epochSeen = epoch;
-    final previous = _lastExtent ?? estimate;
-    _lastExtent = g.scrollExtent;
-    // A message that was wholly above the viewport changes extent when
-    // its estimates are replaced or refined (its chunk list starting at
-    // another chunk, the known extents of its chunks growing): nothing of
-    // it is visible, so the content after it must not move. (A jump past
-    // the estimated end of a message lands inside it: no correction.)
-    final pastPrevious =
-        c.scrollOffset > 0 &&
-        c.scrollOffset >= previous - precisionErrorTolerance;
-    final above = _wasAbove && pastPrevious;
-    // Corrected, the message stays above the viewport.
-    _wasAbove =
-        pastPrevious ||
-        (c.scrollOffset > 0 &&
-            c.scrollOffset >= g.scrollExtent - precisionErrorTolerance);
-    if ((changed && c.scrollOffset > 0 || above) &&
-        (g.scrollExtent - previous).abs() > precisionErrorTolerance) {
-      // The real extent replaces the estimate above the viewport: keep the
-      // content after the message where it is.
-      geometry = SliverGeometry(
-        scrollOffsetCorrection: g.scrollExtent - previous,
+    if (awaited <= g.scrollExtent) return g;
+    _awaitedExtent = awaited;
+    if (c.scrollOffset > 0 &&
+        c.scrollOffset < awaited &&
+        end > g.scrollExtent) {
+      child.layout(
+        c.copyWith(
+          scrollOffset: 0,
+          cacheOrigin: 0,
+          remainingPaintExtent: math.min(
+            c.remainingPaintExtent,
+            awaited - c.scrollOffset,
+          ),
+          remainingCacheExtent: c.remainingCacheExtent + c.cacheOrigin,
+        ),
+        parentUsesSize: true,
       );
-      return;
     }
+    return _estimated(c, awaited);
+  }
+
+  /// Ends the layout with [g], unless the scroll offset has to be corrected
+  /// first for what the reader looks at to stay in place. Returns whether it
+  /// ended.
+  bool _finish(SliverConstraints c, SliverGeometry g) {
+    var moved = 0.0;
+    var spare = 0.0;
+    if (_keepsEnd) {
+      moved = g.scrollExtent - (_lastExtent ?? g.scrollExtent);
+    } else {
+      if (_place case final place? when c.scrollOffset > 0) {
+        invokeLayoutCallback<SliverConstraints>((_) {
+          final by = place.movedIn(this);
+          if (by == null) _place = null;
+          moved = by ?? 0;
+        });
+      }
+      final past = moved.abs() > _tolerance ? 0.0 : _pastEnd(c, g.scrollExtent);
+      if (past > _tolerance) {
+        // The room of a higher viewport is not kept.
+        final higher = _startAfter == null
+            ? 0.0
+            : math.max(0.0, c.viewportMainAxisExtent - _startViewportExtent);
+        final kept = math.min(past, _place != null ? past - higher : _spare);
+        if (kept > 0 && _imagesPending) spare = kept;
+        g = g.copyWith(
+          scrollExtent: g.scrollExtent + spare,
+          maxPaintExtent: g.maxPaintExtent + spare,
+        );
+        if (past - spare > _tolerance) {
+          _place = null;
+          moved = spare - past;
+        }
+      }
+    }
+    // Below the viewport no correction would reach it: its constraints
+    // would be the same.
+    moved = c.scrollOffset <= 0 && c.remainingPaintExtent <= 0
+        ? 0
+        : math.max(moved, -_scrolled(this, c));
+    // A message that starts on screen grows downwards.
+    if (c.scrollOffset + moved <= 0) _place = null;
+    _lastExtent = g.scrollExtent;
+    if (moved.abs() > _tolerance && _corrections < 4) {
+      _corrections++;
+      _correct(moved);
+      return false;
+    }
+    if (_place != null && !_imagesPending) _place = null;
+    _spare = spare;
+    _placeOffset = c.scrollOffset;
+    _lastOffset = c.scrollOffset;
+    _lastPosition = _positionIn(c);
+    _lastPreceding = c.precedingScrollExtent;
+    _lastWidth = c.crossAxisExtent;
+    _lastViewport = _position?.viewportDimension ?? 0;
+    _lastViewportExtent = c.viewportMainAxisExtent;
+    _wasAbove =
+        c.scrollOffset > 0 && c.scrollOffset >= g.scrollExtent - _tolerance;
+    _opening = false;
+    _changed = false;
+    state._plan
+      ?..opening = false
+      ..fills = 0;
     geometry = g;
-    onLayout?.call(watch?.elapsed ?? Duration.zero);
+    state._storeOffset();
+    return true;
+  }
+
+  /// Whether images the reader may be waiting for will still change the
+  /// message.
+  bool get _imagesPending =>
+      state._engine.images.recorder.report.pendingImages > 0;
+
+  /// How far the viewport reaches past the end of the scroll view's content
+  /// because this message, the last one, turned out to be only [extent]
+  /// high (or the ones before it less high than they were), or because the
+  /// view opened or jumped there. (An overscroll is no concern of the
+  /// layout.)
+  double _pastEnd(SliverConstraints c, double extent) {
+    final position = _position;
+    final after = _startAfter;
+    if (position != null &&
+        position.viewportDimension > 0 &&
+        after != null &&
+        !_overscrolled) {
+      // A rotation or a zoom changes the height of the viewport too.
+      final scale = c.viewportMainAxisExtent / position.viewportDimension;
+      final past =
+          (position.pixels - after) * scale +
+          c.viewportMainAxisExtent -
+          c.precedingScrollExtent -
+          extent;
+      return past > _tolerance && _following != _Following.message ? past : 0;
+    }
+    if (!_opening && !_jumped) return 0;
+    final past = _positionIn(c) + c.viewportMainAxisExtent - extent;
+    switch (_following) {
+      case _Following.nothing:
+        return past;
+      case _Following.other:
+        // How high they are is known after the frame.
+        if (past > 0) SchedulerBinding.instance.addPostFrameCallback(_toEnd);
+        return 0;
+      case _Following.message:
+        return 0;
+    }
+  }
+
+  /// Ends the overscroll of a scroll view opened past its end.
+  void _toEnd(Duration _) {
+    final position = attached ? _position : null;
+    if (position != null &&
+        position.hasContentDimensions &&
+        position.pixels > position.maxScrollExtent) {
+      position.jumpTo(position.maxScrollExtent);
+    }
+  }
+
+  void _correct(double by) {
+    state._offsetCorrected = true;
+    geometry = SliverGeometry(scrollOffsetCorrection: by);
+  }
+
+  /// What the reader leaves of the message with these hashes, for the
+  /// [PageStorage].
+  HtmlStoredPlace? _toStore(int? source, int message) {
+    final offset = _lastOffset;
+    final extent = _lastExtent;
+    final width = _lastWidth;
+    if (offset == null || extent == null || width == null) return null;
+    return HtmlStoredPlace(
+      source: source,
+      message: message,
+      width: width,
+      extent: extent,
+      offset: offset,
+      place: offset <= 0 || _wasAbove
+          ? null
+          : HtmlReadingPlace.read(
+              this,
+              top: 0,
+              extent: constraints.viewportMainAxisExtent,
+            ),
+    );
   }
 
   bool _directionReported = false;
@@ -3767,6 +4793,12 @@ class _RenderDeferredMessage extends RenderSliver
   }
 
   bool get _childLaidOut => _reached && child?.geometry != null;
+
+  // An estimated message may be in the cache extent ([_reaches]).
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (_childLaidOut) super.visitChildrenForSemantics(visitor);
+  }
 
   @override
   double childMainAxisPosition(RenderObject child) => 0;

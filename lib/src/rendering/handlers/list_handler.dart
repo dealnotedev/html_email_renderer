@@ -15,6 +15,7 @@ import '../element_handler.dart';
 import '../html_build_result.dart';
 import '../html_render_context.dart';
 import '../layout/dry_baseline.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/list_item.dart';
 import '../text_wrapping.dart';
 import 'list_item_ordinals.dart';
@@ -280,10 +281,13 @@ class _ItemMarker {
         style: _markerTextStyle(style),
       );
     }
+    final marker = CssInlineBaseline(child: widget(style, inside: true));
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
       baseline: TextBaseline.alphabetic,
-      child: CssInlineBaseline(child: widget(style, inside: true)),
+      child: image == null
+          ? SelfScaledInlineBox(child: marker)
+          : InlineImageTextScale(child: marker),
     );
   }
 

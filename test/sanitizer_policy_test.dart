@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
 
 Widget _host(String html, {HtmlRenderConfig? config}) => MaterialApp(
   home: Align(
@@ -277,6 +279,26 @@ void main() {
       expect(parsed.root.querySelector('script'), isNull);
       expect(parsed.root.text, contains('deep'));
       expect(parsed.limits.flattenedDepth, isTrue);
+    });
+
+    test('noscript content of a DOM the host parsed is sanitized', () {
+      // package:html leaves it as one raw text node.
+      final body = html_parser
+          .parse(
+            '<p>before</p><noscript><a href="javascript:run()" '
+            'onclick="run()">fallback</a><script>run()</script> &lt;b&gt;'
+            '</noscript>',
+          )
+          .body!;
+      const HtmlSanitizer().sanitize(body);
+      expect(
+        body.innerHtml,
+        '<p>before</p><noscript><a>fallback</a> <b></noscript>',
+      );
+      // Its text was read once: sanitizing again does not read it as HTML.
+      expect(body.querySelector('b'), isNull);
+      const HtmlSanitizer().sanitize(body);
+      expect(body.querySelector('b'), isNull);
     });
 
     test('a host can still forbid noscript content', () {
@@ -634,6 +656,131 @@ void main() {
           "background-image:image-set(url('cid:a') type('image/png') 1x)",
         ),
         "background-image:image-set(url('cid:a') type('image/png') 1x)",
+      );
+    });
+
+    // Markup that a parser and a serializer read differently. `run` marks
+    // what must stay text: in Chrome, main's output of the first patterns
+    // ran it.
+    const img = '<img src=x onerror=run>';
+    const text = '&lt;img src=x onerror=run&gt;';
+    const mutations = {
+      'noscript text that closes it':
+          '<p>x</p><noscript>&lt;/noscript&gt;$text</noscript>',
+      'noscript text': '<p>x</p><noscript>$text</noscript>',
+      'noscript script':
+          '<p>x</p><noscript>&lt;/noscript&gt;&lt;script&gt;run&lt;/script&gt;'
+          '</noscript>',
+      'noscript attribute':
+          '<p>x</p><noscript><b title="&lt;/noscript&gt;$text">b</b></noscript>',
+      'nested noscript':
+          '<p>x</p><noscript><noscript>&lt;/noscript&gt;$text</noscript>'
+          '</noscript>',
+      'noscript in a table':
+          '<table><noscript>&lt;/noscript&gt;$text</noscript><tr><td>x</table>',
+      'noscript in a canvas':
+          '<canvas><noscript>&lt;/noscript&gt;$text</noscript></canvas>',
+      'noscript that hides a comment':
+          '<p>x</p><noscript><!--</noscript>$img--></noscript>',
+      'xmp': '<xmp>$img&lt;/xmp&gt;$text</xmp>',
+      'xmp line feed': '<p>x</p><xmp>\n\n$img</xmp>',
+      'xmp in noscript': '<p>x</p><noscript><xmp>$img</xmp></noscript>',
+      'noembed': '<p>x</p><noembed>$img</noembed>',
+      'noframes': '<p>x</p><noframes>$img</noframes>',
+      'plaintext': '<p>x</p><plaintext>$img',
+      'listing': '<listing>\n\n&lt;/listing&gt;$text</listing>',
+      'pre': '<pre>\n\n&lt;/pre&gt;$text</pre>',
+      'comment': '<p>x</p><!--$img-->',
+      'conditional comment':
+          '<p>x</p><!--[if mso]><v:image src="https://t.example/x.png"/>'
+          '<![endif]-->',
+      'revealed conditional comment': '<![if !mso]><p>x</p><![endif]>',
+      'comment in an object': '<object><!--[if mso]>$img<![endif]-->x</object>',
+      'comment in a video':
+          '<video><!--[if mso]>$img<![endif]--><b>x</b></video>',
+      'MathML':
+          '<math><mtext><table><mglyph><style><!--</style>'
+          '<img title="--&gt;$text"></math>',
+    };
+
+    /// What [node] holds that no sanitized output may.
+    List<String> live(dom.Node node) => [
+      if (node is! dom.Text && node is! dom.Element)
+        '$node'
+      else if (node is dom.Element) ...[
+        if (const {'script', 'noscript', 'xmp'}.contains(node.localName))
+          node.outerHtml,
+        for (final name in node.attributes.keys)
+          if ('$name'.startsWith('on')) node.outerHtml,
+        for (final child in node.nodes) ...live(child),
+      ],
+    ];
+
+    void expectReadsBack(dom.Element root, String reason) {
+      final written = root.innerHtml;
+      final read = html_parser.parse('<body>$written</body>').body!;
+      expect(live(read), isEmpty, reason: '$reason: $written');
+      expect(read.innerHtml, written, reason: reason);
+      const HtmlSanitizer.forSerialization().sanitize(read);
+      expect(read.innerHtml, written, reason: reason);
+    }
+
+    test('the output reads back as the sanitized DOM', () {
+      for (final MapEntry(key: name, value: html) in mutations.entries) {
+        expectReadsBack(
+          _parse(html, sanitizer: const HtmlSanitizer.forSerialization()).root,
+          name,
+        );
+        expectReadsBack(
+          const HtmlSanitizer.forSerialization().sanitize(
+            html_parser.parse(html).body!,
+          ),
+          '$name, parsed by the host',
+        );
+        // A host that allows more than the default.
+        expectReadsBack(
+          _parse(
+            html,
+            sanitizer: const HtmlSanitizer.forSerialization(
+              forbiddenTags: {'script'},
+            ),
+          ).root,
+          '$name, with few forbidden tags',
+        );
+      }
+    });
+
+    test('raw text a host allows cannot end its element early', () {
+      final style = dom.Element.tag('style')
+        ..nodes.add(dom.Text('</style>$img'));
+      final body = dom.Element.tag('body')
+        ..nodes.addAll([
+          dom.Element.html('<style>.a{color:red}</style>'),
+          style,
+          dom.Element.html('<p>x</p>'),
+        ]);
+      const HtmlSanitizer.forSerialization(
+        forbiddenTags: {'script'},
+      ).sanitize(body);
+      expect(body.innerHtml, '<style>.a{color:red}</style><p>x</p>');
+    });
+
+    test('noscript and preformatted text stay readable', () {
+      String safe(String html) => _parse(
+        html,
+        sanitizer: const HtmlSanitizer.forSerialization(),
+      ).root.innerHtml;
+      expect(
+        safe(
+          '<p>before</p><noscript>Open <a href="https://example.com/web">the '
+          'web version</a></noscript><p>after</p>',
+        ),
+        '<p>before</p>Open <a href="https://example.com/web">the web version'
+        '</a><p>after</p>',
+      );
+      expect(
+        safe('<xmp class="c">a <b> c</xmp>'),
+        '<pre class="c">a &lt;b&gt; c</pre>',
       );
     });
 

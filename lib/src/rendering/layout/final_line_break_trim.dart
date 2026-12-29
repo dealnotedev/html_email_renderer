@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart' show internal;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'shifted_text.dart' show placeholderDimensionsOf;
+
 /// Lays out a paragraph whose text ends with a forced line break without
 /// the empty line that break starts: the box ends with the last line of
 /// text (one empty line for a lone break), as a browser lays out a block
@@ -122,14 +124,18 @@ class RenderFinalLineBreakTrim extends RenderProxyBox {
     try {
       if (paragraph.childCount != 0) {
         final childConstraints = BoxConstraints(maxWidth: constraints.maxWidth);
-        painter.setPlaceholderDimensions([
-          for (
-            var box = paragraph.firstChild;
-            box != null;
-            box = paragraph.childAfter(box)
-          )
-            _dimensionsOf(box, childConstraints, laidOut: laidOut),
-        ]);
+        painter.setPlaceholderDimensions(
+          laidOut
+              ? placeholderDimensionsOf(paragraph)
+              : [
+                  for (
+                    var box = paragraph.firstChild;
+                    box != null;
+                    box = paragraph.childAfter(box)
+                  )
+                    _dimensionsOf(box, childConstraints),
+                ],
+        );
       }
       painter.layout(minWidth: constraints.minWidth, maxWidth: width);
       return math.max(0, painter.height - heightBeforeFinalBreak(painter));
@@ -140,19 +146,16 @@ class RenderFinalLineBreakTrim extends RenderProxyBox {
 
   static PlaceholderDimensions _dimensionsOf(
     RenderBox box,
-    BoxConstraints constraints, {
-    required bool laidOut,
-  }) {
+    BoxConstraints constraints,
+  ) {
     final span = (box.parentData! as TextParentData).span!;
     final baseline = span.baseline;
     return PlaceholderDimensions(
-      size: laidOut ? box.size : box.getDryLayout(constraints),
+      size: box.getDryLayout(constraints),
       alignment: span.alignment,
       baseline: baseline,
       baselineOffset: span.alignment != PlaceholderAlignment.baseline
           ? null
-          : laidOut
-          ? box.getDistanceToBaseline(baseline!)
           : box.getDryBaseline(constraints, baseline!),
     );
   }

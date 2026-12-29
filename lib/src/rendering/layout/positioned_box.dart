@@ -396,11 +396,7 @@ int? cssPaintLayerOf(RenderBox box, {bool deep = true}) {
   // with `z-index` `auto` or above, which paints over the boxes after the
   // block: the block is painted (and hit) with the positioned boxes, which
   // its normal-flow content does not overlap.
-  return deep &&
-          RenderCssRelativePosition._attached > 0 &&
-          _holdsPositioned(box)
-      ? 0
-      : null;
+  return deep && cssHoldsPositioned(box) ? 0 : null;
 }
 
 /// Marks a box that draws an outline: the flow it is in paints it after
@@ -458,7 +454,8 @@ bool cssHitPositionedOutside(
 /// Whether a box of [box]'s subtree, a few levels down, is relatively
 /// positioned with a `z-index` of `auto` or above. The search is bounded:
 /// a large subtree is not walked on every layout.
-bool _holdsPositioned(RenderBox box) {
+bool cssHoldsPositioned(RenderBox box) {
+  if (RenderCssRelativePosition._attached == 0) return false;
   var budget = 256;
   bool visit(RenderObject node, int depth) {
     if (budget-- <= 0 || depth > 24) return false;

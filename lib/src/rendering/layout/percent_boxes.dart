@@ -3,8 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/css_length.dart';
 import '../../widget/html_ink_overflow.dart';
+import 'fitting_width.dart';
+import 'wide_content.dart' show HtmlWideContentSource;
 
 /// CSS percentage padding: every side is a fraction of the containing
 /// block's width (vertical sides included), plus a fixed [offsets] part for
@@ -168,9 +171,11 @@ class _RenderPercentMaxWidthBox extends RenderProxyBox {
         maxHeight: constraints.maxHeight,
       );
 
+  // As for a [ShrinkableMaxWidthBox]: a table column that holds the box
+  // keeps its longest word whole, up to the cap.
   @override
   double computeMinIntrinsicWidth(double height) =>
-      _maxWidth.isFinite ? 0 : super.computeMinIntrinsicWidth(height);
+      super.computeMinIntrinsicWidth(height).clamp(0.0, _maxWidth);
 
   @override
   double computeMaxIntrinsicWidth(double height) {
@@ -471,16 +476,34 @@ class RenderCssContainingBlock extends RenderProxyBox {
   // again (and drop their cached intrinsic sizes) when it changes.
   final _dependents = <RenderBox>{};
 
+  RenderHtmlInkOverflowScope? _scope;
+
+  void _addDependent(RenderBox box) {
+    _dependents.add(box);
+    // Measured before it is laid out again, the block has no width yet.
+    (_scope ??= RenderHtmlInkOverflowScope.of(
+      this,
+    ))?.measuredAtLastWidth[this] = () =>
+        _setWidth(null);
+  }
+
   void _useWidth(double? width) {
     if (width == _width) return;
+    invokeLayoutCallback<BoxConstraints>((_) => _setWidth(width));
+  }
+
+  void _setWidth(double? width) {
     _width = width;
-    if (_dependents.isNotEmpty) {
-      invokeLayoutCallback<BoxConstraints>((_) {
-        for (final dependent in _dependents.toList()) {
-          dependent.markNeedsLayout();
-        }
-      });
+    for (final dependent in _dependents.toList()) {
+      dependent.markNeedsLayout();
     }
+  }
+
+  @override
+  void detach() {
+    _scope?.measuredAtLastWidth.remove(this);
+    _scope = null;
+    super.detach();
   }
 
   @override
@@ -537,7 +560,7 @@ class _RenderPercentPadding extends RenderShiftedBox {
         node = node.parent;
       }
       if (block == null) return null;
-      _containingBlock = block.._dependents.add(this);
+      _containingBlock = block.._addDependent(this);
     }
     return block.width;
   }
@@ -966,7 +989,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
 
 /// The render object behind [CssWidthBox].
 class RenderCssWidthBox extends RenderAligningShiftedBox
-    implements HtmlInkOverflow {
+    implements HtmlInkOverflow, HtmlFittingWidth, HtmlWideContentSource {
   /// Creates the render object; see [CssWidthBox].
   RenderCssWidthBox({
     this._width,
@@ -1003,6 +1026,12 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
     }
     return (child.parentData! as BoxParentData).offset & child.size;
   }
+
+  @override
+  HtmlWideContentKind get wideContentKind => HtmlWideContentKind.block;
+
+  @override
+  Rect? get wideContentRect => inkOverflowRect;
 
   set overflowAlignment(Alignment? value) {
     if (value == _overflowAlignment) return;
@@ -1121,6 +1150,21 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   @override
   double computeMaxIntrinsicHeight(double width) =>
       child?.getMaxIntrinsicHeight(usedWidth(width) ?? width) ?? 0;
+
+  // A fixed width is the box's own, whatever its content; one that follows
+  // its container (`width:600px; max-width:100%`) gives way down to what
+  // the content needs.
+  @override
+  double fittingWidth(double available) {
+    final used = usedWidth(available);
+    if (used != null &&
+        (used > available || used == usedWidth(double.infinity))) {
+      return used;
+    }
+    final child = this.child;
+    final needed = child == null ? 0.0 : htmlFittingWidth(child, available);
+    return used == null ? needed : math.min(used, needed);
+  }
 
   Size _size(BoxConstraints constraints, Size childSize) =>
       constraints.constrain(

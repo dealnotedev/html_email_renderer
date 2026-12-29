@@ -17,6 +17,7 @@ import '../parsing/html_email_parser.dart';
 import '../parsing/html_sanitizer.dart';
 import '../parsing/url_normalizer.dart';
 import '../parsing/utf16.dart';
+import '../plain_text/plain_text_document.dart';
 import '../rendering/fragment_targets.dart';
 import '../rendering/handlers/handler_utils.dart' show attributesOf;
 import '../rendering/html_link_info.dart';
@@ -759,12 +760,22 @@ final class _Analyzer {
   HtmlEmailAnalysis run() {
     final facts = email.facts;
     // Sections.
-    final detected = detectSectionsIn(
+    final detected = settleSectionKinds(
       order,
-      quoteDetectors: options.quoteDetectors,
-      signatureDetectors: options.signatureDetectors,
+      switch (email) {
+        final PlainTextParsedEmail document => _exactSections(document),
+        _ => detectSectionsIn(
+          order,
+          quoteDetectors: options.quoteDetectors,
+          signatureDetectors: options.signatureDetectors,
+          isHidden: context.isHiddenForSections,
+          onDetectorError: (detector, _, _) =>
+              _failedDetectors.add(detector.id),
+        ),
+      },
+      messageSubject: options.messageSubject,
       isHidden: context.isHiddenForSections,
-      onDetectorError: (detector, _, _) => _failedDetectors.add(detector.id),
+      isTextHidden: (element) => context.stateOf(element).textHidden,
     );
     final ranges = <(int, int)>[
       for (final section in detected)
@@ -886,6 +897,31 @@ final class _Analyzer {
       unsupportedFeatures: features,
       limitsApplied: Set.unmodifiable(limits),
     );
+  }
+
+  /// The outermost sections a plain-text [document] recorded, of the
+  /// detectors the options ask for.
+  List<HtmlDetectedSection> _exactSections(PlainTextParsedEmail document) {
+    final quotes = options.quoteDetectors.contains(HtmlQuoteDetector.plainText);
+    final signatures = options.signatureDetectors.contains(
+      HtmlSignatureDetector.sigDash,
+    );
+    final sections = <HtmlDetectedSection>[];
+    var end = -1;
+    for (final section in document.sections) {
+      if (section.kind == HtmlMessageSectionKind.signature
+          ? !signatures
+          : !quotes) {
+        continue;
+      }
+      if (order.positionOf(section.startContainer, section.startOffset)! <
+          end) {
+        continue;
+      }
+      end = order.positionOf(section.endContainer, section.endOffset)!;
+      sections.add(section);
+    }
+    return sections;
   }
 
   static TextRange _trimmedRange(String text, int start, int end) {

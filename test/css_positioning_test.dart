@@ -234,6 +234,56 @@ void main() {
           .toList();
       expect(order, [2, 1]);
     });
+
+    for (final style in [
+      'width:200px',
+      'display:flex',
+      'display:grid',
+      'overflow:auto',
+    ]) {
+      testWidgets('a box that scrolls on its own ($style) is hit and layered '
+          'where it is drawn', (tester) async {
+        // Chrome: elementFromPoint gives the links a, b and c.
+        final taps = <String>[];
+        await _pump(
+          tester,
+          '<div style="height:40px"></div>'
+          '<div style="position:relative;top:-20px;height:20px;$style">'
+          '<div style="height:20px"><a href="https://example.com/a">Alpha</a>'
+          '</div></div>'
+          '<div style="position:relative;z-index:2;top:10px;height:20px;$style">'
+          '<div style="height:20px"><a href="https://example.com/b">Bravo</a>'
+          '</div></div>'
+          '<div style="position:relative;z-index:1;height:20px;'
+          'background:#eeeeee">under</div>',
+          onTap: taps.add,
+        );
+        final view = tester.getTopLeft(find.byType(HtmlEmailView));
+        await tester.tapAt(view + const Offset(8, 30));
+        await tester.pump(const Duration(seconds: 1));
+        await tester.tapAt(view + const Offset(8, 85));
+        await tester.pump(const Duration(seconds: 1));
+        expect(taps, ['https://example.com/a', 'https://example.com/b']);
+      });
+    }
+
+    testWidgets('an absolute box outside a fixed-width ancestor is hit where '
+        'it is drawn', (tester) async {
+      final taps = <String>[];
+      await _pump(
+        tester,
+        '<div style="position:relative;width:200px;height:20px">'
+        '<div style="position:absolute;top:20px;left:0">'
+        '<a href="https://example.com/a">Alpha</a></div>Zero</div>'
+        '<div style="background:#eeeeee"><a href="https://example.com/b">'
+        'Bravo</a></div>',
+        onTap: taps.add,
+      );
+      final view = tester.getTopLeft(find.byType(HtmlEmailView));
+      await tester.tapAt(view + const Offset(8, 30));
+      await tester.pump(const Duration(seconds: 1));
+      expect(taps, ['https://example.com/a']);
+    });
   });
 
   testWidgets('combined translations use the border box without reflow', (

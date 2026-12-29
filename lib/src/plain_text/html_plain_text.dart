@@ -186,8 +186,9 @@ class HtmlPlainTextStyle {
   final String? monospaceFontFamily;
 
   /// Whether long lines wrap at the view's width (the default). False keeps
-  /// every line on one line, as sent (combine with
-  /// [HtmlOverflowStrategy.horizontalScroll] to pan across them).
+  /// every line on one line, as sent: a run of lines wider than the view
+  /// pans on its own (combine with [HtmlOverflowStrategy.horizontalScroll] to
+  /// pan the whole message).
   final bool softWrap;
 
   /// The bar colours of quote levels on a light canvas, cycled by level.

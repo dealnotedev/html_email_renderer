@@ -6,10 +6,12 @@ import 'package:html/dom.dart' as dom;
 
 import '../../accessibility/aria.dart';
 import '../../accessibility/document_order.dart';
+import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../config/html_render_config.dart';
 import '../../css/bidi_direction.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
+import '../../css/text_background.dart';
 import '../../parsing/html_table_attributes.dart';
 import '../css_border_radius.dart';
 import '../fragment_targets.dart';
@@ -17,6 +19,7 @@ import '../handlers/handler_utils.dart';
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../html_render_context.dart';
+import '../layout/block_overflow_scroll.dart' show HtmlBlockScroller;
 import '../layout/css_table/collapsed_borders.dart';
 import '../layout/css_table/column_widths.dart';
 import '../layout/css_table/render_css_table.dart';
@@ -35,7 +38,11 @@ import 'subtree_facts.dart';
 /// What [CssTableLayout.buildTableGrid] built.
 class CssTableGridResult {
   /// Creates a result.
-  CssTableGridResult({required this.widget, required this.collapsed});
+  CssTableGridResult({
+    required this.widget,
+    required this.collapsed,
+    this.mayBeWide = false,
+  });
 
   /// The captions and the grid.
   final Widget widget;
@@ -43,6 +50,11 @@ class CssTableGridResult {
   /// Whether the grid draws the table's borders itself (collapsing border
   /// model), so the table's box must not draw them again.
   final bool collapsed;
+
+  /// Whether the grid can need more width than a phone has although its
+  /// cells wrap: it has several columns, or a `min-width`. A single column
+  /// is as narrow as the content that has to scroll in it.
+  final bool mayBeWide;
 }
 
 /// CSS tables: `<table>` elements, `display:table` boxes and the anonymous
@@ -78,15 +90,25 @@ class CssTableLayout {
   /// a narrow view.
   static const double _iconSize = 64;
 
+  /// What a larger image keeps of its width in a table that narrows or
+  /// scrolls under `HtmlOverflowStrategy.adaptive`.
+  static const double _leastImageWidth = 40;
+
   /// The anonymous table row around a run of `display:table-cell` siblings
   /// whose parent's children inherit [inherited].
   Widget buildAnonymousRow(List<dom.Element> cells, HtmlStyle inherited) {
     final parent = cells.first.parent!;
+    // The table sits where its container places the cells' box.
+    final align =
+        session.resolver.resolve(cells.first, inherited).blockAlign ??
+        (inherited.textDirection == TextDirection.rtl
+            ? TextAlign.right
+            : TextAlign.left);
     return buildAnonymousCssTable(
       parent,
       session.contexts.create(
         parent,
-        style: inherited,
+        style: inherited.merge(HtmlStyle(blockAlign: align)),
         childInherited: inherited,
       ),
       cellElements: cells,
@@ -164,58 +186,50 @@ class CssTableLayout {
           html: false,
           cellRun: cellElements?.toList(),
         );
-        if (!decorateTable) return alignTable(grid.widget, ctx, element);
+        if (!decorateTable) {
+          return alignTable(
+            scrollable(grid.widget, grid, ctx.style),
+            ctx.style,
+          );
+        }
         final box = tableBoxStyle(
           ctx.style,
           includeBorders: !grid.collapsed,
           html: false,
         );
         return alignTable(
-          session.boxes.decorate(grid.widget, box),
-          ctx,
-          element,
+          scrollable(session.boxes.decorate(grid.widget, box), grid, ctx.style),
+          ctx.style,
         );
       }),
     );
   }
 
-  /// Positions a table box that is narrower than its container: by its
-  /// auto margins or `align` attribute, else at the start of its
-  /// container's line.
-  Widget alignTable(Widget table, HtmlRenderContext ctx, dom.Element element) {
-    final style = ctx.style;
-    final align = (element.attributes['align'] ?? '').toLowerCase();
-    final AlignmentGeometry alignment = align == 'center' || align == 'middle'
-        ? Alignment.topCenter
-        : align == 'right'
-        ? Alignment.topRight
-        : align == 'left'
-        ? Alignment.topLeft
-        : autoMarginAlignment(style) ??
-              (containerDirectionOf(element, style) == TextDirection.rtl
-                  ? Alignment.topRight
-                  : Alignment.topLeft);
+  /// [table], the box with [style] around [grid], scrolling on its own when
+  /// its columns do not fit (`HtmlOverflowStrategy.adaptive`).
+  Widget scrollable(Widget table, CssTableGridResult grid, HtmlStyle style) =>
+      session.adaptiveOverflow && grid.mayBeWide
+      ? HtmlBlockScroller.adaptive(
+          message: session.messageEpoch,
+          kind: HtmlWideContentKind.table,
+          yields: true,
+          measures: true,
+          textDirection: style.textDirection,
+          child: table,
+        )
+      : table;
+
+  /// Positions a table box that is narrower than its container like any
+  /// block ([BoxDecorator.blockAlignment]).
+  Widget alignTable(Widget table, HtmlStyle style) {
     // As wide as the container in block flow; as wide as the table when
     // offered a loose width (inside a shrink-to-fit inline-block).
     return Align(
-      alignment: alignment,
+      alignment: session.boxes.blockAlignment(style),
       widthFactor: 1,
       heightFactor: 1,
       child: table,
     );
-  }
-
-  /// Where a block-level table with an `auto` horizontal margin sits in
-  /// its container (CSS 2.1 §10.3.3): centred between two auto margins,
-  /// pushed to the right by an auto left margin and to the left by an auto
-  /// right margin. Null without an auto margin.
-  static Alignment? autoMarginAlignment(HtmlStyle style) {
-    final left = style.margin?.left?.isAuto ?? false;
-    final right = style.margin?.right?.isAuto ?? false;
-    if (left && right) return Alignment.topCenter;
-    if (left) return Alignment.topRight;
-    if (right) return Alignment.topLeft;
-    return null;
   }
 
   /// The direction of the block that contains [element], whose own computed
@@ -575,24 +589,65 @@ class CssTableLayout {
       semanticsLabel: semanticsLabel,
       semanticsHint: table.attributes['summary']?.trim(),
       // An HTML table whose cells a stylesheet all turned into blocks or
-      // inline-blocks is one column of anonymous cells: it fills its width
-      // (where the inline-blocks wrap) without asking their content for
-      // intrinsic sizes, as responsive templates expect. An auto-width one
-      // with block-level cells shrinks to its content like any table (a
-      // button cell made `display:table` or `block` by a mobile rule).
+      // inline-blocks is one column of anonymous cells: it gets no wider
+      // than its container, where the inline-blocks wrap, as responsive
+      // templates expect. An auto-width one with block-level cells shrinks
+      // to its content like any table (a button cell made `display:table` or
+      // `block` by a mobile rule).
       measureCells:
           !html ||
           shrinkToFit ||
           columns > 1 ||
           (sizing.width.isAuto && rows.any((row) => row.blockCells)) ||
           slots.any((placed) => placed.cell.element != null),
+      hasHostContent: slots.any((placed) => _hasHostContent(placed.cell)),
+      stackedLines: slots.fold(
+        1,
+        (lines, placed) => math.max(lines, _stackedLines(placed.cell)),
+      ),
       // A view that scales messages to fit has already chosen the widest
       // width it lays out at; what still does not fit narrows.
       squeezeToFit: session.config.overflow == HtmlOverflowStrategy.fitToWidth,
+      adaptive: session.adaptiveOverflow,
       children: children,
     );
-    return CssTableGridResult(widget: withCaptions(grid), collapsed: collapse);
+    return CssTableGridResult(
+      widget: withCaptions(grid),
+      collapsed: collapse,
+      mayBeWide:
+          columns > 1 ||
+          sizing.minWidth != null ||
+          slots.any((placed) => placed.cell.ctx.style.minWidth != null),
+    );
   }
+
+  /// Whether a host handler renders an element of an anonymous [cell].
+  bool _hasHostContent(_TableCell cell) =>
+      session.registry.hasCustomHandlers &&
+      cell.nodes.whereType<dom.Element>().any(
+        (node) =>
+            session.facts.of(node, _childStyle(cell, node)).hasHostContent,
+      );
+
+  /// How many lines the percentage-wide inline-blocks of an anonymous [cell]
+  /// take ([CssTable.stackedLines]).
+  int _stackedLines(_TableCell cell) {
+    var lines = 1;
+    var percent = 0.0;
+    for (final node in cell.nodes.whereType<dom.Element>()) {
+      final width = _childStyle(cell, node).width;
+      if (width?.unit != CssLengthUnit.percent) continue;
+      if (percent > 0 && percent + width!.value > 105) {
+        lines++;
+        percent = 0;
+      }
+      percent += width!.value;
+    }
+    return lines;
+  }
+
+  HtmlStyle _childStyle(_TableCell cell, dom.Element node) =>
+      session.resolver.resolve(node, cell.ctx.childInherited);
 
   static bool _isColumnHeader(dom.Element cell, _TableRow row) {
     if (cell.localName != 'th') return false;
@@ -1138,11 +1193,15 @@ class CssTableLayout {
         );
       }
     }
+    // The cell's own background shows through its text only: the row's is
+    // behind all of the cell.
+    final throughText = CssTextBackground.of(style) != null;
     Widget decorated = session.boxes.decorate(
       content,
       HtmlStyle(
         padding: style.padding ?? _edges(EdgeInsets.all(cellPadding)),
-        backgroundColor: style.backgroundColor ?? fallbackBackground,
+        backgroundColor:
+            style.backgroundColor ?? (throughText ? null : fallbackBackground),
         backgroundImage: style.backgroundImage,
         backgroundPositionX: style.backgroundPositionX,
         backgroundPositionY: style.backgroundPositionY,
@@ -1161,6 +1220,9 @@ class CssTableLayout {
         opacity: style.opacity,
       ),
     );
+    if (throughText && fallbackBackground != null) {
+      decorated = ColoredBox(color: fallbackBackground, child: decorated);
+    }
     if (collapsedInsets != EdgeInsets.zero) {
       decorated = Padding(padding: collapsedInsets, child: decorated);
     }
@@ -1232,6 +1294,9 @@ class CssTableLayout {
       percentWidth: percentWidth,
       minWidth: minWidth > 0 ? minWidth : null,
       softMinWidth: images.soft > 0 ? images.soft + horizontalExtra : null,
+      leastImageWidth: images.soft > 0
+          ? _leastImageWidth + horizontalExtra
+          : null,
       maxWidth: maxWidthPx == null
           ? null
           : boxSizing

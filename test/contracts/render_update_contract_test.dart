@@ -157,6 +157,26 @@ void main() {
       'flex-end',
     ),
     (
+      'grid columns',
+      '<div style="display:grid;grid-template-columns:@">$_flexItems</div>',
+      '1fr 1fr',
+      '90px 2fr',
+    ),
+    (
+      'grid gap',
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:@">'
+          '$_flexItems$_flexItems</div>',
+      '2px',
+      '16px',
+    ),
+    (
+      'grid direction',
+      '<div style="display:grid;grid-template-columns:1fr 1fr;direction:@">'
+          '$_flexItems</div>',
+      'ltr',
+      'rtl',
+    ),
+    (
       'float side',
       '<div style="float:@;width:45px;height:34px;background:#cad8ec">Key</div>'
           '<p>The following text flows around the key.</p>',

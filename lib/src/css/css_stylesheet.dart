@@ -248,10 +248,29 @@ final class _RuleIndex {
 /// winning declarations for an element by cascade (layer, specificity, then
 /// order), honouring media conditions and `!important` declarations.
 class CssStylesheet {
-  CssStylesheet(this.rules, {this.fontFaces = const [], this.layerOrder})
-    : hasLayers = rules.any((rule) => rule.layer != CssRule.unlayered);
+  CssStylesheet(
+    this.rules, {
+    this.fontFaces = const [],
+    this.layerOrder,
+    this.generatedBoxes = const {},
+  }) : hasLayers = rules.any((rule) => rule.layer != CssRule.unlayered);
 
   final List<CssRule> rules;
+
+  /// The rules of the `before` and `after` boxes of elements, with the
+  /// selectors of those elements, when some of them make a box that clears
+  /// floats (a clearfix); empty otherwise. [rules] does not hold them.
+  final Map<String, CssStylesheet> generatedBoxes;
+
+  /// The properties that decide whether a generated box clears floats: a
+  /// rule that sets none of them is not kept in [generatedBoxes].
+  static const Set<String> generatedBoxProperties = {
+    'content',
+    'display',
+    'clear',
+    'float',
+    'position',
+  };
 
   /// The order of the cascade layers when it depends on the media
   /// environment; null when every layer is declared unconditionally (each
@@ -281,12 +300,16 @@ class CssStylesheet {
 
   bool get isEmpty => rules.isEmpty;
 
-  /// The distinct media conditions of [rules] and of [layerOrder].
+  /// The distinct media conditions of [rules], of [generatedBoxes] and of
+  /// [layerOrder].
   late final List<CssMediaQuery> mediaQueries = () {
     final seen = HashSet<CssMediaQuery>.identity();
     return [
       for (final rule in rules)
         if (rule.media case final media? when seen.add(media)) media,
+      for (final boxes in generatedBoxes.values)
+        for (final media in boxes.mediaQueries)
+          if (seen.add(media)) media,
       for (final media in layerOrder?.queries ?? const <CssMediaQuery>[])
         if (seen.add(media)) media,
     ];

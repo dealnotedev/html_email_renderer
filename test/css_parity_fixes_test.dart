@@ -278,6 +278,40 @@ void main() {
         color('<input id="t" required disabled>', ':invalid{color:red}'),
         isNull,
       );
+      // `pattern`, as in Chrome.
+      for (final (pattern, value, expected) in [
+        ('[0-9]{4}', '1234', 'green'),
+        ('[0-9]{4}', '12345', 'red'),
+        ('a|b', 'ab', 'red'),
+        (r'\d{5}(-\d{4})?', '12345-6789', 'green'),
+        (r'[\w.]+@[\w.]+\.[a-z]{2,}', 'ann@example', 'red'),
+        ('(', 'x', 'green'),
+      ]) {
+        expect(
+          color('<input id="t" pattern="$pattern" value="$value">', css),
+          expected,
+          reason: '$pattern $value',
+        );
+      }
+    });
+
+    test('a pattern that could backtrack without end is ignored', () {
+      // Each more character doubles the time the first ones take.
+      for (final (pattern, size) in [
+        ('(a+)+b', 18),
+        ('(a|a)*b', 18),
+        ('(?:a{1,9}){1,99}b', 14),
+        ('a*a*a*a*a*b', 24),
+      ]) {
+        String html(int size) =>
+            '<input id="t" pattern="$pattern" value="${'a' * size}">';
+        const css = ':valid { color: green } :invalid { color: red }';
+        expect(
+          _declarations(html(size), css)['color'],
+          'green',
+          reason: pattern,
+        );
+      }
     });
   });
 

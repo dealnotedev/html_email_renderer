@@ -51,4 +51,50 @@ void main() {
       expect(_color(tester, 'Normal'), const Color(0xff999999));
     },
   );
+
+  testWidgets('high contrast draws gradient text in one solid colour', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: HtmlEmailView(
+            html:
+                '<h1 style="background:linear-gradient(90deg,#f99,#99f);'
+                '-webkit-background-clip:text;color:transparent">Heading</h1>'
+                '<p style="font-size:14px;background-color:#999;'
+                'background-clip:text;-webkit-text-fill-color:transparent">'
+                'Paragraph</p>'
+                '<p style="font-size:14px;-webkit-text-fill-color:#999">'
+                'Filled</p>',
+            config: HtmlRenderConfig(
+              accessibility: HtmlAccessibilityConfig(
+                highContrast: HtmlHighContrastMode.always,
+              ),
+              selection: HtmlSelectionConfig(enabled: false),
+            ),
+          ),
+        ),
+      ),
+    );
+    const white = Color(0xffffffff);
+    for (final (text, contrast) in [
+      ('Heading', 4.5),
+      ('Paragraph', 7.0),
+      ('Filled', 7.0),
+    ]) {
+      final color = _color(tester, text);
+      expect(color.a, 1, reason: text);
+      expect(
+        HtmlOklabColorTransform.contrast(color, white),
+        greaterThanOrEqualTo(contrast),
+        reason: text,
+      );
+    }
+    // Nothing is painted through the text any more.
+    expect(
+      tester.renderObject(find.byType(HtmlEmailView)),
+      paintsExactlyCountTimes(#saveLayer, 0),
+    );
+  });
 }

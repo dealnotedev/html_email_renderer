@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:html_email_renderer/src/images/srcset.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart' as html_parser;
+
+import 'support/perf.dart';
 
 /// A 1x1 PNG (synthetic test content).
 final _pixel = base64Decode(
@@ -80,6 +83,70 @@ void main() {
         'e,f.png 3x',
         'h.png 100w',
       ]);
+    });
+
+    test('a descriptor out of range drops its candidate', () {
+      // Chrome reads widths up to 2147483647 and drops larger ones.
+      for (final (srcset, expected) in [
+        ('a.png 99999999999999999999999w, b.png 2x', ['b.png 2x']),
+        ('a.png 1w 99999999999999999999999h, b.png 2x', ['b.png 2x']),
+        ('a.png 2147483648w, b.png 5w', ['b.png 5w']),
+        ('a.png 2147483647w', ['a.png 2147483647w']),
+        ('a.png 0w, a.png 1w 0h, b.png 2x', ['b.png 2x']),
+        ('a.png 1e999x, b.png 2x', ['b.png 2x']),
+      ]) {
+        expect(
+          htmlParseSrcset(srcset).map((candidate) => candidate.text),
+          expected,
+          reason: srcset,
+        );
+      }
+      final image = HtmlEmailParser()
+          .parse('<img srcset="https://a.example/a.png 9999999999999999999w">')
+          .root
+          .querySelector('img');
+      expect(image, isNotNull);
+    });
+
+    test('commas after a URL end its candidate', () {
+      expect(
+        htmlParseSrcset(
+          'a,,,,b, c.png 2x,, d,e,,,, f.png 3x,',
+        ).map((candidate) => candidate.text),
+        ['a,,,,b', 'c.png 2x', 'd,e', 'f.png 3x'],
+      );
+    });
+
+    test('hostile attributes are read in linear time', () {
+      void parse(String html) => HtmlEmailParser().parse(html);
+      expectLinearTime(
+        'commas inside a URL',
+        8000,
+        (n) => parse('<img srcset="a${',' * n}b, c 2x">'),
+      );
+      expectLinearTime(
+        'commas after a URL',
+        8000,
+        (n) => parse('<img srcset="a${',' * n} b 2x">'),
+      );
+      expectLinearTime('a condition of many parts in sizes', 6000, (n) {
+        final image = html_parser
+            .parse('<img srcset="a 1w, b 9w" sizes="(a)${'and(a)' * n} 5px">')
+            .querySelector('img')!;
+        final chosen = htmlChooseImageSource(
+          image,
+          HtmlSourceEnvironment(
+            devicePixelRatio: 1,
+            viewportWidth: 400,
+            fontSize: 16,
+            rootFontSize: 16,
+            mediaMatches: (media) =>
+                (matches: media.length == 3 + 6 * n, readsSize: false),
+            supportsType: (_) => true,
+          ),
+        );
+        expect(chosen!.url, 'b');
+      });
     });
   });
 

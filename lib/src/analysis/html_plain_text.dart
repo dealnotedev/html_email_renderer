@@ -184,12 +184,13 @@ final class HtmlElementState {
   bool get hidden => boxHidden || style.visibilityHidden == true;
 
   /// Whether text directly in the element is invisible: hidden, or at a
-  /// font size of at most 1 px, or in a transparent colour.
+  /// font size of at most 1 px, or in a transparent colour (without a
+  /// background painted through the text).
   bool get textHidden =>
       notRendered ||
       hidden ||
       style.resolvedFontSize <= 1 ||
-      (style.color?.a ?? 1) == 0;
+      style.hasInvisibleTextColor;
 }
 
 /// The style resolver and memoized element states one analysis shares
@@ -443,7 +444,8 @@ final class _Extractor {
         _exit(open.removeLast());
       }
     }
-    _resolveUpTo(1 << 62);
+    // What is left lies past the text: any position after the last node.
+    _resolveUpTo(HtmlDomOrder.pack(nodes.length, 0));
     var (text, offsets) = normalizePlainTextWithOffsets(
       _raw.toString(),
       _rawOffsets,

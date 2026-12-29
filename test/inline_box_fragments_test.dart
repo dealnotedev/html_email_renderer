@@ -6,6 +6,7 @@ import 'package:html_email_renderer/src/rendering/layout/inline_box_fragments.da
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/perf_budget.dart';
+import 'support/test_fonts.dart';
 
 Future<void> _pump(WidgetTester tester, String html, {double width = 400}) =>
     tester.pumpWidget(
@@ -114,6 +115,51 @@ void main() {
         tester.renderObject(find.byType(InlineBoxDecorations)),
         paints..rrect(color: const Color(0xffeeeeee)),
       );
+    });
+
+    testWidgets('keeps its lines apart where their content areas overlap', (
+      tester,
+    ) async {
+      // Roboto's content area is taller than its line box at the normal and
+      // smaller line heights; the test font's never is. The lines used to be
+      // drawn as one box, over the text before the span, and a gradient
+      // painted through the text started again on each.
+      for (final lineHeight in ['normal', '1', '1.2', '1.5']) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 100,
+                child: HtmlEmailView(
+                  html:
+                      '<p style="line-height:$lineHeight">Our '
+                      '<span style="background:#eee">summer sale ends this '
+                      'evening</span></p>',
+                  config: const HtmlRenderConfig(
+                    defaultFontFamily: htmlTestSans,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final (paragraph, first) = _box(tester, 'summer');
+        final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
+        final fragments = RenderInlineBoxDecorations.fragments(
+          paragraph,
+          const InlineBoxStyle(),
+          text.indexOf('summer'),
+          text.length,
+        );
+        final lines = {
+          for (final word in ['summer', 'sale', 'ends', 'this', 'evening'])
+            _box(tester, word).$2.top.round(),
+        };
+        expect(lines.length, greaterThan(1), reason: lineHeight);
+        expect(fragments, hasLength(lines.length), reason: lineHeight);
+        expect(fragments.first.left, closeTo(first.left, 0.01));
+      }
     });
 
     testWidgets('vertical padding does not grow the line', (tester) async {

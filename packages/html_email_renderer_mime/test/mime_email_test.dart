@@ -77,6 +77,13 @@ void main() {
       final email = parseMimeEmail(message(related));
       final resolver = email.imageResolver();
       expect(email.imageResolver(), resolver);
+      final limited = email.imageResolver(maxSourceImagePixels: 1000);
+      expect(limited, isNot(resolver));
+      expect(
+        limited.copyWith(maxInlineImageBytes: 9).maxSourceImagePixels,
+        1000,
+      );
+      expect(limited.copyWith(maxSourceImagePixels: 5).maxSourceImagePixels, 5);
       expect(
         identical(
           email.imageResolver().inlineAttachments,
@@ -113,6 +120,35 @@ void main() {
       );
     },
   );
+
+  test('the image resolver passes on every image limit', () {
+    final email = parseMimeEmail(message(related));
+    expect(
+      email.imageResolver().maxSourceImagePixels,
+      const DefaultHtmlImageResolver().maxSourceImagePixels,
+    );
+    final resolver = email.imageResolver(
+      maxInlineImageBytes: 1,
+      maxRemoteImageBytes: 2,
+      maxDecodedImageDimension: 3,
+      maxDecodedImagePixels: 4,
+      maxSourceImagePixels: 5,
+    );
+    for (final copy in [resolver, resolver.copyWith()]) {
+      expect(copy, resolver);
+      expect(
+        [
+          copy.maxInlineImageBytes,
+          copy.maxRemoteImageBytes,
+          copy.maxDecodedImageDimension,
+          copy.maxDecodedImagePixels,
+          copy.maxSourceImagePixels,
+        ],
+        [1, 2, 3, 4, 5],
+      );
+    }
+    expect(resolver.copyWith(maxSourceImagePixels: 6), isNot(resolver));
+  });
 
   test(
     'accepts the exact stream limit and cancels the first excess chunk',

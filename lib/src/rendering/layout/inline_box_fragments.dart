@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui show Picture, PictureRecorder;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
@@ -12,8 +13,10 @@ import '../html_build_result.dart';
 import '../link_gestures.dart';
 import '../paint/box_geometry.dart';
 import '../paint/css_border_painter.dart';
-import '../paint/css_box_decoration.dart' show paintCssOutline;
+import '../paint/css_background_painter.dart';
+import '../paint/css_box_decoration.dart' show CssPaintLayer, paintCssOutline;
 import '../paint/css_shadow_painter.dart';
+import '../paint/text_mask.dart';
 import '../text_wrapping.dart';
 import 'inline_advances.dart';
 
@@ -57,6 +60,17 @@ class InlineDecorationLine {
   /// The share of the text's content area above its baseline.
   final double ascentShare;
 
+  /// This line in [color].
+  InlineDecorationLine withColor(Color color) => InlineDecorationLine(
+    line: line,
+    color: color,
+    style: style,
+    thickness: thickness,
+    offset: offset,
+    fontSize: fontSize,
+    ascentShare: ascentShare,
+  );
+
   @override
   bool operator ==(Object other) =>
       other is InlineDecorationLine &&
@@ -71,6 +85,52 @@ class InlineDecorationLine {
   @override
   int get hashCode =>
       Object.hash(line, color, style, thickness, offset, fontSize, ascentShare);
+}
+
+/// The background an inline box shows through its text (`background-clip:
+/// text`), continued from one line fragment to the next: the gradients are
+/// sized to all the fragments joined into one line.
+@immutable
+class InlineTextBackground {
+  /// [layers] (gradients, top layer first) over [color].
+  const InlineTextBackground({
+    this.color,
+    this.layers = const [],
+    this.padding = EdgeInsets.zero,
+    this.opacity = 1,
+  });
+
+  /// The background colour, or null for none.
+  final Color? color;
+
+  /// The gradient layers, top layer first.
+  final List<CssPaintLayer> layers;
+
+  /// The box's padding, for layers positioned in the content box.
+  final EdgeInsets padding;
+
+  /// The opacity the background is painted with.
+  final double opacity;
+
+  /// This background with its opacity multiplied by [opacity].
+  InlineTextBackground faded(double opacity) => InlineTextBackground(
+    color: color,
+    layers: layers,
+    padding: padding,
+    opacity: this.opacity * opacity,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is InlineTextBackground &&
+      other.color == color &&
+      listEquals(other.layers, layers) &&
+      other.padding == padding &&
+      other.opacity == opacity;
+
+  @override
+  int get hashCode =>
+      Object.hash(color, Object.hashAll(layers), padding, opacity);
 }
 
 /// The background, borders and vertical padding of a non-replaced inline
@@ -88,6 +148,7 @@ class InlineBoxStyle {
   /// Creates the decoration of an inline box.
   const InlineBoxStyle({
     this.color,
+    this.textBackground,
     this.top = BorderSide.none,
     this.right = BorderSide.none,
     this.bottom = BorderSide.none,
@@ -109,6 +170,9 @@ class InlineBoxStyle {
 
   /// The background colour, or null for none.
   final Color? color;
+
+  /// The background painted through the text, or null for none.
+  final InlineTextBackground? textBackground;
 
   /// The widths and colours of the border sides.
   final BorderSide top, right, bottom, left;
@@ -134,6 +198,7 @@ class InlineBoxStyle {
   /// Whether this draws anything.
   bool get isVisible =>
       (color != null && color!.a > 0) ||
+      textBackground != null ||
       lines.isNotEmpty ||
       (outline?.isVisible ?? false) ||
       shadows.any((shadow) => shadow.color.a > 0) ||
@@ -142,6 +207,7 @@ class InlineBoxStyle {
   /// A copy with the given fields replaced.
   InlineBoxStyle copyWith({
     Color? color,
+    InlineTextBackground? textBackground,
     BorderSide? top,
     BorderSide? right,
     BorderSide? bottom,
@@ -152,6 +218,7 @@ class InlineBoxStyle {
     CssOutline? outline,
   }) => InlineBoxStyle(
     color: color ?? this.color,
+    textBackground: textBackground ?? this.textBackground,
     top: top ?? this.top,
     right: right ?? this.right,
     bottom: bottom ?? this.bottom,
@@ -190,6 +257,7 @@ class InlineBoxStyle {
   bool operator ==(Object other) =>
       other is InlineBoxStyle &&
       other.color == color &&
+      other.textBackground == textBackground &&
       other.top == top &&
       other.right == right &&
       other.bottom == bottom &&
@@ -217,7 +285,7 @@ class InlineBoxStyle {
     paddingTop,
     paddingBottom,
     Object.hashAll(shadows),
-    Object.hash(Object.hashAll(lines), outline),
+    Object.hash(Object.hashAll(lines), outline, textBackground),
   );
 }
 
@@ -342,6 +410,7 @@ InlineSpan fadedSpan(InlineSpan span, double opacity) {
     return InlineBoxSpan(
       box: box.copyWith(
         color: fade(box.color),
+        textBackground: box.textBackground?.faded(opacity),
         top: box.top.copyWith(color: fade(box.top.color)),
         right: box.right.copyWith(color: fade(box.right.color)),
         bottom: box.bottom.copyWith(color: fade(box.bottom.color)),
@@ -352,16 +421,7 @@ InlineSpan fadedSpan(InlineSpan span, double opacity) {
         ],
         outline: box.outline?.mapColor((color) => fade(color)!),
         lines: [
-          for (final line in box.lines)
-            InlineDecorationLine(
-              line: line.line,
-              color: fade(line.color)!,
-              style: line.style,
-              thickness: line.thickness,
-              offset: line.offset,
-              fontSize: line.fontSize,
-              ascentShare: line.ascentShare,
-            ),
+          for (final line in box.lines) line.withColor(fade(line.color)!),
         ],
       ),
       unbreakable: span.unbreakable,
@@ -420,7 +480,7 @@ InlineSpan withoutLineBreaks(InlineSpan span) {
     }
     joined.write(cluster == ' ' ? '\u00a0' : cluster);
     copy.write(original);
-    if (_breaksAfter(cluster)) {
+    if (lineBreaksAfter(cluster)) {
       joined.write(wordJoinerCharacter);
       copy.write(selectionFiller);
     }
@@ -457,7 +517,7 @@ class WrappingAgainSpan extends TextSpan {
 /// Whether a line may break after [cluster] in text without spaces: a
 /// hyphen or dash, a slash, `?`, `!`, closing brackets, `|`, or a CJK,
 /// kana or Hangul letter.
-bool _breaksAfter(String cluster) {
+bool lineBreaksAfter(String cluster) {
   final rune = cluster.runes.last;
   if (rune < 0x80) {
     return switch (rune) {
@@ -499,7 +559,7 @@ const wordJoinerCharacter = '\u2060';
 InlineSpan inlineSpace(double width, {bool breakBefore = false}) => TextSpan(
   children: [
     if (breakBefore) _zeroWidthSpace,
-    _plainJoiner,
+    plainJoiner,
     if (width > 0)
       CopyAsTextSpan(
         copyText: '',
@@ -510,7 +570,10 @@ InlineSpan inlineSpace(double width, {bool breakBefore = false}) => TextSpan(
   ],
 );
 
-const InlineSpan _plainJoiner = CopyAsTextSpan(
+/// A word joiner that draws nothing: the first character of a line whose
+/// next one has letter spacing (see [inlineSpace]). Copied and read as
+/// nothing.
+const InlineSpan plainJoiner = CopyAsTextSpan(
   copyText: '',
   text: wordJoinerCharacter,
   silent: true,
@@ -566,7 +629,7 @@ void resolveInlineEdgeBreaks(List<InlineSpan> spans) {
       }
       // The last cluster: a lone surrogate half reads as itself.
       final start = i > 0 && unit >= 0xdc00 && unit <= 0xdfff ? i - 1 : i;
-      breakable = _breaksAfter(text.substring(start, i + 1));
+      breakable = lineBreaksAfter(text.substring(start, i + 1));
       return;
     }
   }
@@ -931,7 +994,9 @@ class RenderInlineBoxDecorations extends RenderProxyBox
         // A spacer is a box without height on its line's baseline.
         bool within(Rect flat, Rect box) =>
             flat.top >= box.top - 0.01 && flat.top <= box.bottom + 0.01;
-        if (overlap > 0 ||
+        // The boxes of two lines overlap a little too: the font's content
+        // area is taller than most line heights.
+        if (overlap > math.min(last.height, rect.height) / 2 ||
             (rect.height == 0 && within(rect, last)) ||
             (last.height == 0 && within(last, rect))) {
           lines[lines.length - 1] = last.expandToInclude(rect);
@@ -956,6 +1021,7 @@ class RenderInlineBoxDecorations extends RenderProxyBox
           offset;
       final canvas = context.canvas;
       final boxes = _boxes(paragraph.text);
+      final mask = _recordTextMask(paragraph, boxes);
       for (final (box, start, end) in boxes) {
         if (!box.isVisible) continue;
         final rects = fragments(paragraph, box, start, end);
@@ -968,8 +1034,38 @@ class RenderInlineBoxDecorations extends RenderProxyBox
             last: i == rects.length - 1,
           );
         }
+        if (box.textBackground case final background? when mask != null) {
+          _paintTextBackground(
+            canvas,
+            [
+              for (final rect in _withoutWrappedSpaces(paragraph, rects))
+                rect.shift(origin),
+            ],
+            box,
+            background,
+            rtl: paragraph.textDirection == TextDirection.rtl,
+            mask: (canvas) {
+              canvas.translate(offset.dx, offset.dy);
+              // Its padding reaches over the lines around it: over the text
+              // of other boxes in the mask.
+              if (box.paddingTop > 0 || box.paddingBottom > 0) {
+                canvas
+                  ..save()
+                  ..clipPath(
+                    textAreaOf(paragraph, start, end).shift(origin - offset),
+                  )
+                  ..drawPicture(mask)
+                  ..restore();
+                _paintMaskLines(canvas, [(start, end)]);
+              } else {
+                canvas.drawPicture(mask);
+              }
+            },
+          );
+        }
         _paintLines(canvas, paragraph, box, start, end, origin, over: false);
       }
+      mask?.dispose();
       super.paint(context, offset);
       // A line-through is drawn over the text.
       for (final (box, start, end) in boxes) {
@@ -978,6 +1074,196 @@ class RenderInlineBoxDecorations extends RenderProxyBox
       return;
     }
     super.paint(context, offset);
+  }
+
+  /// The text that the boxes with an [InlineTextBackground] paint it
+  /// through.
+  CssTextMask? _textMask;
+
+  @override
+  void dispose() {
+    _textMask?.dispose();
+    super.dispose();
+  }
+
+  /// The text of all [boxes] of [paragraph] that show a background through
+  /// it, in this box's coordinates: drawn once for all of them, as each
+  /// paints its background in its own fragments only. Null when no text
+  /// shows one.
+  ui.Picture? _recordTextMask(
+    RenderParagraph paragraph,
+    List<(InlineBoxStyle, int, int)> boxes,
+  ) {
+    final ranges = <(int, int)>[];
+    for (final (box, start, end) in boxes) {
+      // A box inside another one is part of its text.
+      if (box.textBackground != null &&
+          (ranges.isEmpty || start >= ranges.last.$2)) {
+        ranges.add((start, end));
+      }
+    }
+    if (ranges.isEmpty) {
+      _textMask?.dispose();
+      _textMask = null;
+      return null;
+    }
+    final mask = _textMask ??= CssTextMask();
+    if (!mask.update(this, paragraph: paragraph, ranges: ranges)) return null;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    mask.paint(canvas);
+    _paintMaskLines(canvas, ranges);
+    return recorder.endRecording();
+  }
+
+  /// [rects], the line fragments of an inline box of [paragraph], without
+  /// the space each line but the last was wrapped at: CSS removes it, so it
+  /// takes no part in the width a background is sized to.
+  static List<Rect> _withoutWrappedSpaces(
+    RenderParagraph paragraph,
+    List<Rect> rects,
+  ) {
+    if (rects.length < 2) return rects;
+    final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
+    final rtl = paragraph.textDirection == TextDirection.rtl;
+    Rect trimmed(Rect rect) {
+      final lineEnd = Offset(
+        rtl ? rect.left - 1 : rect.right + 1,
+        rect.center.dy,
+      );
+      final end = paragraph.getPositionForOffset(lineEnd).offset;
+      var start = end;
+      while (start > 0 && text.codeUnitAt(start - 1) == 0x20) {
+        start--;
+      }
+      if (start == 0 || start == end) return rect;
+      final spaces = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+      );
+      for (final box in spaces) {
+        final space = box.toRect();
+        // At the end of the line: next to a word of the other direction the
+        // offset found is not that of the line's end, and its space lies
+        // between words.
+        if (space.bottom <= rect.top ||
+            space.top >= rect.bottom ||
+            (rtl
+                ? space.left > rect.left + 0.01
+                : space.right < rect.right - 0.01)) {
+          continue;
+        }
+        return Rect.fromLTRB(
+          rtl ? space.right.clamp(rect.left, rect.right) : rect.left,
+          rect.top,
+          rtl ? rect.right : space.left.clamp(rect.left, rect.right),
+          rect.bottom,
+        );
+      }
+      return rect;
+    }
+
+    return [
+      for (final rect in rects)
+        identical(rect, rects.last) ? rect : trimmed(rect),
+    ];
+  }
+
+  /// Paints [background] through [mask], the text of [box], whose line
+  /// fragments are [rects].
+  static void _paintTextBackground(
+    Canvas canvas,
+    List<Rect> rects,
+    InlineBoxStyle box,
+    InlineTextBackground background, {
+    required bool rtl,
+    required void Function(Canvas canvas) mask,
+  }) {
+    if (rects.isEmpty) return;
+    final width = rects.fold(0.0, (total, rect) => total + rect.width);
+    paintThroughMask(
+      canvas,
+      rects.reduce((a, b) => a.expandToInclude(b)),
+      opacity: background.opacity,
+      background: (canvas) {
+        var before = 0.0;
+        for (final rect in rects) {
+          if (background.color case final color?) {
+            canvas.drawRect(rect, Paint()..color = color);
+          }
+          // The box as one line, this fragment in its place.
+          final left = rtl
+              ? rect.left - (width - before - rect.width)
+              : rect.left - before;
+          before += rect.width;
+          final line = Rect.fromLTWH(left, rect.top, width, rect.height);
+          final paddingBox = EdgeInsets.fromLTRB(
+            box.left.width,
+            box.top.width,
+            box.right.width,
+            box.bottom.width,
+          ).deflateRect(line);
+          for (final layer in background.layers.reversed) {
+            paintCssBackgroundLayer(
+              canvas,
+              layer.layer,
+              paintingArea: RRect.fromRectAndRadius(rect, Radius.zero),
+              positioningArea: switch (layer.layer.origin) {
+                CssBackgroundBox.borderBox || CssBackgroundBox.text => line,
+                CssBackgroundBox.paddingBox => paddingBox,
+                CssBackgroundBox.contentBox => background.padding.deflateRect(
+                  paddingBox,
+                ),
+              },
+              gradient: layer.gradient,
+            );
+          }
+        }
+      },
+      mask: mask,
+    );
+  }
+
+  /// Whether a decoration line this draws is part of a text mask
+  /// ([paintMaskLines]).
+  bool hasMaskLines() {
+    final paragraph = _paragraph();
+    return paragraph != null &&
+        paragraph.hasSize &&
+        _boxes(
+          paragraph.text,
+        ).any((entry) => entry.$1.lines.any((line) => line.color.a < 1));
+  }
+
+  /// Draws the decoration lines that are not opaque, opaque: the part of a
+  /// text mask ([CssTextMask]) this draws itself.
+  void paintMaskLines(Canvas canvas) => _paintMaskLines(canvas, null);
+
+  void _paintMaskLines(Canvas canvas, List<(int, int)>? ranges) {
+    final paragraph = _paragraph();
+    if (paragraph == null || !paragraph.hasSize) return;
+    final origin = MatrixUtils.transformPoint(
+      paragraph.getTransformTo(this),
+      Offset.zero,
+    );
+    var range = 0;
+    for (final (box, from, to) in _boxes(paragraph.text)) {
+      if (box.lines.isEmpty) continue;
+      if (ranges != null) {
+        while (range < ranges.length && ranges[range].$2 <= from) {
+          range++;
+        }
+        if (range == ranges.length) break;
+        if (from < ranges[range].$1 || to > ranges[range].$2) continue;
+      }
+      final lines = [
+        for (final line in box.lines)
+          if (line.color.a < 1) line.withColor(const Color(0xff000000)),
+      ];
+      if (lines.isEmpty) continue;
+      final masked = InlineBoxStyle(lines: lines);
+      _paintLines(canvas, paragraph, masked, from, to, origin, over: false);
+      _paintLines(canvas, paragraph, masked, from, to, origin);
+    }
   }
 
   /// The rectangles [line] covers over the text line [rect] (the text's

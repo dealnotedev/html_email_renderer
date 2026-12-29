@@ -84,7 +84,8 @@ class HtmlBoundedImageKey {
     this.providerKey,
     this.targetWidth,
     this.maxDimension,
-    this.maxPixels, [
+    this.maxPixels,
+    this.maxSourcePixels, [
     this.scale = 1,
   ]);
 
@@ -100,6 +101,9 @@ class HtmlBoundedImageKey {
   /// Bound on the decoded area.
   final int maxPixels;
 
+  /// Bound on the area of the source.
+  final int maxSourcePixels;
+
   /// The image's density (see [HtmlBoundedImage.scale]).
   final double scale;
 
@@ -110,16 +114,24 @@ class HtmlBoundedImageKey {
       other.targetWidth == targetWidth &&
       other.maxDimension == maxDimension &&
       other.maxPixels == maxPixels &&
+      other.maxSourcePixels == maxSourcePixels &&
       other.scale == scale;
 
   @override
-  int get hashCode =>
-      Object.hash(providerKey, targetWidth, maxDimension, maxPixels, scale);
+  int get hashCode => Object.hash(
+    providerKey,
+    targetWidth,
+    maxDimension,
+    maxPixels,
+    maxSourcePixels,
+    scale,
+  );
 
   @override
   String toString() =>
       'HtmlBoundedImageKey($providerKey, width: $targetWidth, '
-      'side: $maxDimension, pixels: $maxPixels'
+      'side: $maxDimension, pixels: $maxPixels, '
+      'source: $maxSourcePixels'
       '${scale == 1 ? '' : ', scale: $scale'})';
 }
 
@@ -131,6 +143,12 @@ class HtmlBoundedImageKey {
 /// [targetWidth] device pixels when wider, its longer side to [maxDimension],
 /// and its area to [maxPixels]. Bounding the area rather than each side keeps
 /// a tall email slice (say 1200x8000) at full horizontal resolution.
+///
+/// The platform decodes every frame of an animation at its full size, so one
+/// larger than [maxDimension] or [maxPixels] shows its first frame, scaled
+/// like a still image. An image with more than [maxSourcePixels] of its own
+/// fails to load before any pixel is decoded, with
+/// [HtmlImageLoadFailure.tooLarge].
 ///
 /// [DefaultHtmlImageResolver] returns its images wrapped in this provider,
 /// and `<img>` elements set [targetWidth] from their layout width. A custom
@@ -146,10 +164,12 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
     this.imageProvider, {
     required this.maxDimension,
     required this.maxPixels,
+    this.maxSourcePixels = 64 * 1024 * 1024,
     this.targetWidth,
     this.layoutSized = true,
     this.scale = 1,
-  }) : assert(scale > 0);
+  }) : assert(maxSourcePixels > 0),
+       assert(scale > 0);
 
   /// The provider that loads the encoded bytes.
   final ImageProvider imageProvider;
@@ -159,6 +179,13 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
 
   /// Bound on the decoded area.
   final int maxPixels;
+
+  /// Bound on the area of the source (width x height): most formats are
+  /// decoded at their full size before they are scaled down, at 4 bytes per
+  /// pixel. A JPEG of the package's own images that decodes at a reduced
+  /// size (any but a progressive one) may have four times as many, and an
+  /// animation that shows only its first frame half as many.
+  final int maxSourcePixels;
 
   /// Decode width bound in device pixels, or null for intrinsic width.
   final int? targetWidth;
@@ -180,6 +207,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
           imageProvider,
           maxDimension: maxDimension,
           maxPixels: maxPixels,
+          maxSourcePixels: maxSourcePixels,
           targetWidth: width,
           scale: scale,
         );
@@ -191,6 +219,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
           imageProvider,
           maxDimension: maxDimension,
           maxPixels: maxPixels,
+          maxSourcePixels: maxSourcePixels,
           targetWidth: targetWidth,
           layoutSized: layoutSized,
           scale: scale,
@@ -207,6 +236,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
           targetWidth,
           maxDimension,
           maxPixels,
+          maxSourcePixels,
           scale,
         );
         if (completer == null) {
@@ -241,22 +271,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
         getTargetSize == null,
         'HtmlBoundedImage cannot wrap a provider that sets its own target size.',
       );
-      return decode(
-        buffer,
-        getTargetSize: (width, height) {
-          HtmlImageSizeMemory.instance.remember(
-            imageProvider,
-            Size(width.toDouble(), height.toDouble()),
-          );
-          return htmlDecodeTargetSize(
-            width,
-            height,
-            targetWidth: key.targetWidth,
-            maxDimension: key.maxDimension,
-            maxPixels: key.maxPixels,
-          );
-        },
-      );
+      return _decodeBounded(key, decode, buffer);
     }
 
     final completer = imageProvider.loadImage(key.providerKey, decodeBounded);
@@ -264,6 +279,64 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
     // wrapped provider's own key would never match.
     _evictOnError(completer, key);
     return completer;
+  }
+
+  /// Decodes [buffer] within the limits of [key]. [onSize] is told the
+  /// source's size; [reduced] says that it decodes at a reduced size, and
+  /// [uri] where it came from.
+  Future<ui.Codec> _decodeBounded(
+    HtmlBoundedImageKey key,
+    ImageDecoderCallback decode,
+    ui.ImmutableBuffer buffer, {
+    void Function(Size natural)? onSize,
+    bool reduced = false,
+    Uri? uri,
+  }) async {
+    var width = 0, height = 0;
+    void checkSource(int limit, String kind) {
+      if (width * height <= limit) return;
+      throw HtmlImageLoadException(
+        HtmlImageLoadFailure.tooLarge,
+        uri: uri,
+        message:
+            'the $kind has ${width}x$height pixels, more than the $limit '
+            'maxSourceImagePixels allows',
+      );
+    }
+
+    var target = const ui.TargetImageSize();
+    final codec = await decode(
+      buffer,
+      // Runs once the header is read, before any pixel is decoded.
+      getTargetSize: (sourceWidth, sourceHeight) {
+        width = sourceWidth;
+        height = sourceHeight;
+        final natural = Size(width.toDouble(), height.toDouble());
+        onSize?.call(natural);
+        HtmlImageSizeMemory.instance.remember(imageProvider, natural);
+        checkSource(key.maxSourcePixels * (reduced ? 4 : 1), 'image');
+        return target = htmlDecodeTargetSize(
+          width,
+          height,
+          targetWidth: key.targetWidth,
+          maxDimension: key.maxDimension,
+          maxPixels: key.maxPixels,
+        );
+      },
+    );
+    if (codec.frameCount <= 1 ||
+        (math.max(width, height) <= key.maxDimension &&
+            width * height <= key.maxPixels)) {
+      return codec;
+    }
+    try {
+      // Scaling its frame takes a second bitmap of the full size.
+      checkSource(key.maxSourcePixels ~/ 2, 'animation');
+    } on HtmlImageLoadException {
+      codec.dispose();
+      rethrow;
+    }
+    return _FirstFrameCodec(codec, target.width!, target.height!);
   }
 
   /// Decodes the package's own image from its encoded bytes: the bytes are
@@ -298,21 +371,16 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
         }
         final buffer = await ui.ImmutableBuffer.fromUint8List(encoded.bytes);
         try {
-          return await decode(
+          return await _decodeBounded(
+            key,
+            decode,
             buffer,
-            getTargetSize: (width, height) {
-              final natural = Size(width.toDouble(), height.toDouble());
-              completer.natural = natural;
-              HtmlImageSizeMemory.instance.remember(imageProvider, natural);
-              return htmlDecodeTargetSize(
-                width,
-                height,
-                targetWidth: key.targetWidth,
-                maxDimension: key.maxDimension,
-                maxPixels: key.maxPixels,
-              );
-            },
+            onSize: (natural) => completer.natural = natural,
+            reduced: htmlDecodesReduced(encoded.bytes),
+            uri: encoded.uri,
           );
+        } on HtmlImageLoadException {
+          rethrow;
         } catch (error) {
           if (encoded.uri == null) rethrow;
           throw HtmlImageLoadException(
@@ -341,6 +409,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
       other.imageProvider == imageProvider &&
       other.maxDimension == maxDimension &&
       other.maxPixels == maxPixels &&
+      other.maxSourcePixels == maxSourcePixels &&
       other.targetWidth == targetWidth &&
       other.layoutSized == layoutSized &&
       other.scale == scale;
@@ -350,6 +419,7 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
     imageProvider,
     maxDimension,
     maxPixels,
+    maxSourcePixels,
     targetWidth,
     layoutSized,
     scale,
@@ -358,8 +428,74 @@ class HtmlBoundedImage extends ImageProvider<HtmlBoundedImageKey> {
   @override
   String toString() =>
       'HtmlBoundedImage($imageProvider, width: $targetWidth, '
-      'side: $maxDimension, pixels: $maxPixels'
+      'side: $maxDimension, pixels: $maxPixels, '
+      'source: $maxSourcePixels'
       '${scale == 1 ? '' : ', scale: $scale'})';
+}
+
+/// The first frame of an animation, scaled to [width] x [height]: the
+/// platform decodes the frames of an animation at their full size only.
+class _FirstFrameCodec implements ui.Codec {
+  _FirstFrameCodec(ui.Codec animation, this.width, this.height)
+    : _animation = animation;
+
+  final int width, height;
+
+  /// The animation, until its first frame is decoded.
+  ui.Codec? _animation;
+  Future<ui.Image>? _frame;
+
+  @override
+  int get frameCount => 1;
+
+  @override
+  int get repetitionCount => 0;
+
+  @override
+  Future<ui.FrameInfo> getNextFrame() async =>
+      _FirstFrame((await (_frame ??= _decode())).clone());
+
+  Future<ui.Image> _decode() async {
+    final animation = _animation!;
+    _animation = null;
+    final ui.Image full;
+    try {
+      full = (await animation.getNextFrame()).image;
+    } finally {
+      animation.dispose();
+    }
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawImageRect(
+      full,
+      Offset.zero & Size(full.width.toDouble(), full.height.toDouble()),
+      Offset.zero & Size(width.toDouble(), height.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.medium,
+    );
+    final picture = recorder.endRecording();
+    try {
+      return await picture.toImage(width, height);
+    } finally {
+      picture.dispose();
+      full.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    _animation?.dispose();
+    _animation = null;
+    _frame?.then((image) => image.dispose(), onError: (Object _) {});
+  }
+}
+
+class _FirstFrame implements ui.FrameInfo {
+  _FirstFrame(this.image);
+
+  @override
+  final ui.Image image;
+
+  @override
+  Duration get duration => Duration.zero;
 }
 
 /// The frames of an image decoded by [HtmlBoundedImage]: their scale keeps

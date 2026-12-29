@@ -66,8 +66,9 @@ class HtmlColorContext {
 ///
 /// The renderer walks the message from the root down and asks the
 /// transform for every colour it paints: [background] for background
-/// colours and gradient stops, [text] for text and decoration colours, and
-/// [border] for border and outline colours. Each call receives the
+/// colours and gradient stops, [text] for text and decoration colours (and
+/// for a background that `background-clip: text` paints through the text),
+/// and [border] for border and outline colours. Each call receives the
 /// author's original colour together with the original and the adapted
 /// backdrop ([HtmlColorContext]), so a transform never sees a colour it
 /// already adapted. Image pixels never reach it.

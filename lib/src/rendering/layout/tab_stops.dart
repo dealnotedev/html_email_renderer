@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../../css/html_style.dart';
 import '../text_wrapping.dart';
 import 'inline_advances.dart';
+import 'inline_text_indent.dart' show TextIndentOverhangSpan;
 
 /// A preserved tab character (`white-space: pre`, `pre-wrap`) of a
 /// paragraph laid out by [TabStops].
@@ -465,7 +466,8 @@ class RenderTabStops extends RenderProxyBox {
     return found;
   }
 
-  /// The widths of [paragraph]'s inline boxes in a dry layout.
+  /// The widths of [paragraph]'s inline boxes in a dry layout; negative
+  /// for the box that moves a line before the start edge.
   static List<double> _dryBoxWidths(
     RenderParagraph paragraph,
     BoxConstraints constraints,
@@ -473,7 +475,13 @@ class RenderTabStops extends RenderProxyBox {
     final widths = <double>[];
     final childConstraints = BoxConstraints(maxWidth: constraints.maxWidth);
     paragraph.visitChildren((child) {
-      widths.add((child as RenderBox).getDryLayout(childConstraints).width);
+      final size = (child as RenderBox).getDryLayout(childConstraints);
+      final span = (child.parentData! as TextParentData).span;
+      widths.add(
+        span is TextIndentOverhangSpan
+            ? -TextIndentOverhangSpan.lengthOf(size)
+            : size.width,
+      );
     });
     return widths;
   }
@@ -529,6 +537,15 @@ class RenderTabStops extends RenderProxyBox {
       }
     }
     size = child.size;
+  }
+
+  // A line that `text-indent` starts before the paragraph's box is hit
+  // where it is drawn, outside this box too (see RenderTextIndent).
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!(child?.hitTest(result, position: position) ?? false)) return false;
+    result.add(BoxHitTestEntry(this, position));
+    return true;
   }
 
   /// The paragraph laid out at [constraints] with its tab stops, without

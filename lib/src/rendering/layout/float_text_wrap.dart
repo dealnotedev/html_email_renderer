@@ -15,6 +15,7 @@ import 'float_flow.dart';
 import 'inline_box_fragments.dart' show InlineBoxSpan;
 import 'inline_selection.dart' show SelectionRun;
 import 'inline_vertical_align.dart' show isTextFragmentBox;
+import 'positioned_box.dart' show cssHoldsPositioned;
 
 /// A paragraph whose line boxes are shortened next to the floats beside it
 /// and take the full width below them (CSS 2.1 §9.5), line by line.
@@ -396,11 +397,22 @@ class RenderFloatWrapText extends RenderBox
   @override
   double get firstLineStart => _plan?.first.left ?? 0;
 
+  /// Whether the lines of the last layout still stand. A dry layout of the
+  /// flow may ask for the anchors before what changed in it is laid out:
+  /// there are none then, as before the first layout.
+  bool _hasLines = false;
+
+  @override
+  void markNeedsLayout() {
+    _hasLines = false;
+    super.markNeedsLayout();
+  }
+
   @override
   List<CssFloatAnchorLine?> get floatAnchors {
     final element = _element;
     final child = this.child;
-    if (element == null || child == null || !child.hasSize) return const [];
+    if (element == null || child == null || !_hasLines) return const [];
     final anchors = <CssFloatAnchorLine?>[];
     // The marks copy as nothing, so their plain text is a selection filler:
     // they are found in the spans.
@@ -529,6 +541,8 @@ class RenderFloatWrapText extends RenderBox
 
   @override
   void performLayout() {
+    _positioned = null;
+    positionedChanged();
     runLayoutCallback();
     final child = this.child;
     if (child == null) {
@@ -553,6 +567,7 @@ class RenderFloatWrapText extends RenderBox
     _usePlan(plan);
     this.child!.layout(constraints, parentUsesSize: true);
     size = constraints.constrain(this.child!.size);
+    _hasLines = true;
   }
 
   /// The space beside the floats next to a line from [y] to [y] +
@@ -1045,26 +1060,10 @@ class RenderFloatWrapText extends RenderBox
   }
 
   /// The dry size of [box], an inline child of a paragraph, under
-  /// [constraints].
-  static Size _drySize(RenderBox box, BoxConstraints constraints) {
-    var outermost = false;
-    assert(() {
-      // Content without a dry layout counts as empty instead of throwing.
-      if (!RenderObject.debugCheckingIntrinsics) {
-        RenderObject.debugCheckingIntrinsics = true;
-        outermost = true;
-      }
-      return true;
-    }());
-    try {
-      return box.getDryLayout(constraints);
-    } finally {
-      assert(() {
-        if (outermost) RenderObject.debugCheckingIntrinsics = false;
-        return true;
-      }());
-    }
-  }
+  /// [constraints]; content without a dry layout counts as empty instead of
+  /// throwing.
+  static Size _drySize(RenderBox box, BoxConstraints constraints) =>
+      cssDryScope(() => box.getDryLayout(constraints));
 
   /// Lays the child out as [runs], the last of them the rest of the text
   /// [available] px wide, and gives that rest's lines as far as [until]
@@ -1179,8 +1178,24 @@ class RenderFloatWrapText extends RenderBox
   double computeMaxIntrinsicHeight(double width) =>
       child?.getMaxIntrinsicHeight(width) ?? 0;
 
+  bool? _positioned;
+
+  // A paragraph with a positioned inline box is painted whole with the
+  // positioned boxes of its flow, over the floats beside it.
+  @override
+  bool get holdsPositioned => _positioned ??= cssHoldsPositioned(this);
+
   @override
   void paint(PaintingContext context, Offset offset) {
+    if (painter == null || !holdsPositioned) _paintChild(context, offset);
+  }
+
+  @override
+  void paintPositioned(PaintingContext context, Offset offset) {
+    if (holdsPositioned) _paintChild(context, offset);
+  }
+
+  void _paintChild(PaintingContext context, Offset offset) {
     final child = this.child;
     if (child != null) context.paintChild(child, offset);
   }
@@ -1188,6 +1203,12 @@ class RenderFloatWrapText extends RenderBox
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
       child?.hitTest(result, position: position) ?? false;
+
+  @override
+  bool hitTestPositioned(BoxHitTestResult result, {required Offset position}) =>
+      holdsPositioned &&
+      size.contains(position) &&
+      hitTestChildren(result, position: position);
 
   @override
   void debugFillProperties(DiagnosticPropertiesBuilder properties) {

@@ -552,7 +552,9 @@ class CssTableColumnLayout {
 /// with every column at its min-content width, so a long word is not broken
 /// (as in browsers). With [squeeze] (a table whose author width is wider
 /// than its container) the columns instead narrow below their min-content
-/// widths, in proportion to them, so the table fits.
+/// widths, in proportion to them, so the table fits. With [narrow] it takes
+/// the columns [narrow] returns for the minimum widths, the width the table
+/// asks for and the room there is for them (see [narrowCssTableColumns]).
 CssTableColumnLayout layoutCssTableColumns({
   required List<CssTableColumnMeasure> columns,
   required double available,
@@ -563,6 +565,8 @@ CssTableColumnLayout layoutCssTableColumns({
   double? maxWidth,
   double spacing = 0,
   bool squeeze = false,
+  List<double> Function(List<double> minimums, double target, double room)?
+  narrow,
 }) {
   final count = columns.length;
   if (count == 0) {
@@ -599,6 +603,7 @@ CssTableColumnLayout layoutCssTableColumns({
   if (minWidth != null && minWidth.isFinite && used < minWidth) {
     used = minWidth;
   }
+  final asked = used;
   if (used < minContent) used = minContent;
   final outerSpacing = spacing * (count + 1);
   if (bounded && used > available && minContent > available) {
@@ -618,8 +623,21 @@ CssTableColumnLayout layoutCssTableColumns({
       for (final column in columns)
         column.min + (column.fittingMin - column.min) * factor,
     ];
-    final sum = mins.fold<double>(0, (total, min) => total + min);
+    var sum = mins.fold<double>(0, (total, min) => total + min);
     final fitted = available - usedSpacing * (count + 1);
+    if (narrow != null && (sum > fitted || factor < 1)) {
+      final room = math.max(0.0, fitted);
+      final target = asked - usedSpacing * (count + 1);
+      final narrowed = narrow(mins, target.clamp(0.0, room), room);
+      final least = sum > fitted ? asked : available;
+      sum = narrowed.fold<double>(0, (total, width) => total + width);
+      return CssTableColumnLayout(
+        width: math.max(least, sum + usedSpacing * (count + 1)),
+        columns: narrowed,
+        minContent: minContent,
+        spacing: usedSpacing,
+      );
+    }
     if (squeeze && sum > fitted && sum > 0) {
       // A table designed wider than its container (a fixed-width desktop
       // layout on a phone) narrows every column in proportion to its
@@ -654,6 +672,43 @@ CssTableColumnLayout layoutCssTableColumns({
     minContent: minContent,
     spacing: spacing,
   );
+}
+
+/// [widths] narrowed to [target] px in total, in proportion to them, except
+/// that no column gets narrower than its floor in [floors]: what a column
+/// keeps, the others give up. Null when the floors alone do not fit.
+List<double>? narrowCssTableColumns(
+  List<double> widths,
+  List<double> floors,
+  double target,
+) {
+  final count = widths.length;
+  final result = [
+    for (var i = 0; i < count; i++) math.max(widths[i], floors[i]),
+  ];
+  final open = [for (var i = 0; i < count; i++) i];
+  var room = target;
+  while (open.isNotEmpty) {
+    final sum = open.fold<double>(0, (total, i) => total + result[i]);
+    final scale = sum > 0 ? room / sum : 1.0;
+    final atFloor = [
+      for (final i in open)
+        if (result[i] * scale < floors[i]) i,
+    ];
+    if (atFloor.isEmpty) {
+      for (final i in open) {
+        result[i] *= scale;
+      }
+      return result;
+    }
+    for (final i in atFloor) {
+      result[i] = floors[i];
+      room -= floors[i];
+      open.remove(i);
+    }
+    if (room < -0.01) return null;
+  }
+  return result;
 }
 
 /// The column widths of a `table-layout:fixed` table [target] px wide (its

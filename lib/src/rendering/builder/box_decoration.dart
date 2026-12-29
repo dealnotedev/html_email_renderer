@@ -7,11 +7,13 @@ import '../../config/html_image_resolver.dart';
 import '../../css/css_background_values.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
+import '../../css/text_background.dart';
 import '../../widget/controller/image_consent.dart';
 import '../css_background.dart';
 import '../css_border_decoration.dart';
 import '../css_border_radius.dart';
 import '../link_gestures.dart' show CssBorderBox;
+import '../layout/css_grid_box.dart' show CssGridBox;
 import '../layout/negative_margin.dart';
 import '../layout/intrinsic_sizing.dart';
 import '../layout/fieldset_content.dart';
@@ -85,11 +87,15 @@ class BoxDecorator {
   /// With [verticalMargins] false the top and bottom margins are left out:
   /// the caller reports them to the block flow, which collapses them
   /// (`BlockResult.collapsible`).
+  ///
+  /// Rounded corners clip the content too, unless [clipsCorners] is false:
+  /// content that overhangs the box (its floats) is then drawn whole.
   Widget decorate(
     Widget content,
     HtmlStyle style, {
     bool inline = false,
     bool verticalMargins = true,
+    bool clipsCorners = true,
     CssLegendGap? legendGap,
   }) => session.canNestBox
       ? decorateBox(
@@ -97,6 +103,7 @@ class BoxDecorator {
           style,
           inline: inline,
           verticalMargins: verticalMargins,
+          clipsCorners: clipsCorners,
           legendGap: legendGap,
         )
       : content;
@@ -110,6 +117,7 @@ class BoxDecorator {
     required bool inline,
     bool percentagePlaceholder = false,
     bool verticalMargins = true,
+    bool clipsCorners = true,
     CssLegendGap? legendGap,
   }) {
     final fontSize = style.resolvedFontSize;
@@ -268,10 +276,17 @@ class BoxDecorator {
         !border.isUniform &&
         !_canRoundBorder(border);
     final BorderRadius? radius = clipNonuniformBorder ? null : requestedRadius;
+    final textBackground = hidden ? null : CssTextBackground.of(style);
     final backgroundBox =
-        session.imageScope != null &&
-            consentProviders.values.any((image) => image != null)
+        textBackground != null ||
+            session.imageScope != null &&
+                consentProviders.values.any((image) => image != null)
         ? CssBackgroundBoxPosition()
+        : null;
+    // Only an image fills the text: it may be blocked, or not there yet.
+    final textImageSubstitute =
+        textBackground != null && textBackground.colors.isEmpty
+        ? _textImageSubstitute(style)
         : null;
     final Decoration? decoration = !hasDecoration
         ? null
@@ -288,6 +303,7 @@ class BoxDecorator {
             pauseHiddenAnimations: session.config.pauseOffscreenImageAnimations,
             imageScope: session.imageScope,
             backgroundBox: backgroundBox,
+            textImageSubstitute: textImageSubstitute,
             legendGap: legendGap,
           )
         : BoxDecoration(
@@ -316,6 +332,7 @@ class BoxDecorator {
                   session.config.pauseOffscreenImageAnimations,
               imageScope: session.imageScope,
               backgroundBox: backgroundBox,
+              textImageSubstitute: textImageSubstitute,
               legendGap: legendGap,
             ),
             consentProviders.values,
@@ -333,12 +350,17 @@ class BoxDecorator {
     // parent (CssTableLayout) reads the width and lays the columns.
     final isTableCell = style.display == CssDisplay.tableCell;
     // A math function with a percentage (`calc(100% - 40px)`) in any of the
-    // widths: CssWidthBox resolves all three against the containing block.
+    // widths, or an inline box capped at a share of its line: CssWidthBox
+    // resolves all three against the containing block.
     final calcSizing =
         !isTableCell &&
         (style.width?.isCalc == true ||
             style.minWidth?.isCalc == true ||
-            style.maxWidth?.isCalc == true);
+            style.maxWidth?.isCalc == true ||
+            (inline &&
+                style.width?.unit != CssLengthUnit.percent &&
+                style.maxWidth?.unit == CssLengthUnit.percent &&
+                style.maxWidth!.value < 100));
     final percentWidth =
         !isTableCell &&
             !calcSizing &&
@@ -425,7 +447,7 @@ class BoxDecorator {
         : content;
     if (!isTableCell &&
         !style.isFlexContainer &&
-        content is! Table &&
+        content is! CssGridBox &&
         (height != null || minHeight != null || maxHeight != null)) {
       child = CssLooseBlockHeight(child: child);
     }
@@ -459,7 +481,7 @@ class BoxDecorator {
             ),
       clipBehavior: clipsOverflow
           ? Clip.none
-          : radius != null && hasDecoration
+          : radius != null && hasDecoration && clipsCorners
           ? Clip.antiAlias
           : clipContentInside
           ? Clip.hardEdge
@@ -492,12 +514,11 @@ class BoxDecorator {
           // (a horizontal scroll host); tables lane.
           ? FractionalWidthBox(
               widthFactor: percentWidth,
-              // HTML cell align positions this box even when its own CSS
-              // text-align is left. Ordinary inherited CSS text-align must
-              // not move block boxes such as percentage progress fills.
               alignment: inline
                   ? Alignment.topLeft
-                  : blockAlignment(style, useTextAlign: false),
+                  : percentWidth > 1
+                  ? _startAlignment(style)
+                  : blockAlignment(style),
               child: result,
             )
           : PercentMaxWidthBox(
@@ -517,9 +538,8 @@ class BoxDecorator {
         rootFontSize: rootFontSize,
         extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
         shrinkWrap: inline,
-        alignment: inline
-            ? Alignment.topLeft
-            : blockAlignment(style, useTextAlign: false),
+        alignment: inline ? Alignment.topLeft : blockAlignment(style),
+        overflowAlignment: inline ? null : _startAlignment(style),
         child: result,
       );
     }
@@ -583,21 +603,26 @@ class BoxDecorator {
     // within its containing block. A narrower parent constrains the space
     // available in the flow, but can still show the child's overflow.
     if (fixedBlockWidth) {
-      final element = session.elementOfStyle(style);
-      final direction = element == null
-          ? style.textDirection
-          : session.cssTables.containerDirectionOf(element, style);
+      final extra = horizontalBoxExtra + (margin?.horizontal ?? 0);
+      var maxWidth = style.maxWidth;
+      // The box that follows its container on a phone (`width:600px;
+      // max-width:100%`) fits it with its padding, like one with a width of
+      // 100%, rather than scroll by it.
+      if (session.adaptiveOverflow &&
+          extra > 0 &&
+          maxWidth?.unit == CssLengthUnit.percent &&
+          maxWidth!.value >= 100) {
+        maxWidth = CssLength.tryParse('calc(100% - ${extra}px)');
+      }
       result = CssWidthBox(
         width: style.width,
         minWidth: style.minWidth,
-        maxWidth: style.maxWidth,
+        maxWidth: maxWidth,
         fontSize: fontSize,
         rootFontSize: rootFontSize,
-        extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
-        alignment: blockAlignment(style, useTextAlign: true),
-        overflowAlignment: direction == TextDirection.rtl
-            ? Alignment.topRight
-            : Alignment.topLeft,
+        extra: extra,
+        alignment: blockAlignment(style),
+        overflowAlignment: _startAlignment(style),
         child: result,
       );
       // The containing block supplies the base for percentage margins.
@@ -605,12 +630,7 @@ class BoxDecorator {
     } else if ((width != null || maxWidth != null) && !inline) {
       // A max-width or a zero-width box still needs space to align in.
       result = Align(
-        alignment: blockAlignment(
-          style,
-          useTextAlign: percentWidth == null,
-          centerByMaxWidth:
-              maxWidth != null && width == null && percentWidth == null,
-        ),
+        alignment: blockAlignment(style),
         heightFactor: 1.0,
         child: result,
       );
@@ -625,6 +645,19 @@ class BoxDecorator {
     // Its flow paints a box with an outline after the boxes around it.
     if (outline != null && !inline) result = CssOutlineLayer(child: result);
     return result;
+  }
+
+  /// The colour of the text of a box with [style] while the image its
+  /// background paints through the text is not there.
+  Color _textImageSubstitute(HtmlStyle style) {
+    final source = session.sourceStyleOf(style);
+    final element = session.elementOfStyle(source);
+    return CssTextBackground.substituteColor(
+      source.color,
+      element == null
+          ? session.resolver.canvasColor
+          : session.resolver.backdropOf(element),
+    );
   }
 
   /// The provider a blocked remote background [url] of the box styled
@@ -700,12 +733,11 @@ class BoxDecorator {
   }
 
   /// Where a block narrower than its container sits: floats and auto
-  /// margins first, then the HTML/CSS alignment hints.
-  static Alignment blockAlignment(
-    HtmlStyle style, {
-    bool useTextAlign = true,
-    bool centerByMaxWidth = false,
-  }) {
+  /// margins first, then the legacy HTML alignment of the container, else
+  /// the start of the container's line (where a wider block overflows
+  /// from). CSS `text-align` aligns inline content only, so it does not move
+  /// a block.
+  Alignment blockAlignment(HtmlStyle style) {
     final leftAuto = style.margin?.left?.isAuto ?? false;
     final rightAuto = style.margin?.right?.isAuto ?? false;
     // Floats and auto margins position the box before HTML alignment hints.
@@ -714,10 +746,24 @@ class BoxDecorator {
     if (leftAuto && rightAuto) return Alignment.topCenter;
     if (rightAuto) return Alignment.topLeft;
     if (leftAuto) return Alignment.topRight;
-    final align = style.blockAlign ?? (useTextAlign ? style.textAlign : null);
-    if (align == TextAlign.center) return Alignment.topCenter;
-    if (align == TextAlign.right) return Alignment.topRight;
-    return centerByMaxWidth ? Alignment.topCenter : Alignment.topLeft;
+    return switch (style.blockAlign) {
+      TextAlign.center => Alignment.topCenter,
+      TextAlign.right => Alignment.topRight,
+      TextAlign.left => Alignment.topLeft,
+      _ => _startAlignment(style),
+    };
+  }
+
+  /// The start edge of the container of the block with [style]: the right
+  /// one in a right-to-left container.
+  Alignment _startAlignment(HtmlStyle style) {
+    final element = session.elementOfStyle(style);
+    final direction = element == null
+        ? style.textDirection
+        : session.cssTables.containerDirectionOf(element, style);
+    return direction == TextDirection.rtl
+        ? Alignment.topRight
+        : Alignment.topLeft;
   }
 }
 

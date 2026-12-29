@@ -92,10 +92,37 @@ enum HtmlEmailColorMode {
 ///
 /// Whatever the strategy, the message never paints outside the view's bounds,
 /// the way a WebView keeps a page inside its frame, with one exception for
-/// [clip] and [fitToWidth] (see [clip]).
+/// [adaptive], [clip], [fitToWidth] and [scrollableBlocks] (see [clip]).
 enum HtmlOverflowStrategy {
+  /// Lay the message out at the view's width like [clip], keep words,
+  /// numbers and `nowrap` text whole, and let each block that still does not
+  /// fit scroll horizontally on its own. The default.
+  ///
+  /// Newsletters reflow exactly as under [clip]: a fixed 600px layout table,
+  /// nested tables and hybrid columns narrow to a phone's width and nothing
+  /// scrolls sideways. Unlike [clip], a table column never gets narrower
+  /// than its longest word, amount or `nowrap` run; only long tokens such as
+  /// URLs are broken, and a table's `min-width` gives way to the view like
+  /// its width. A table whose columns do not fit at those widths, a
+  /// long `<pre>` or `nowrap` line, a block with a fixed pixel width, a row
+  /// of flex items and a box the author scrolls (`overflow-x: auto`) then
+  /// pan within the view's width, as [scrollableBlocks] describes, and start
+  /// at their start edge (the right one in right-to-left text). The
+  /// innermost block that is too wide scrolls: a wide data table inside a
+  /// newsletter pans while the text around it stays in place.
+  ///
+  /// `HtmlRenderReport.wideContent` lists what did not fit. What leaves the
+  /// view by its position (an absolutely positioned box, a relative offset, a
+  /// negative margin) and an inline flex container are still clipped like
+  /// under [clip]. The clip is extended vertically by the ink of inline boxes,
+  /// like [clip]'s.
+  adaptive,
+
   /// Lay the message out at the view's width and clip anything that overflows
-  /// it (for example a fixed 600px table on a phone, or a negative margin).
+  /// it (for example a wide data table on a phone, or a negative margin). A
+  /// table with a fixed width narrows to the view, breaking words when its
+  /// columns are too many, and what is clipped cannot be reached:
+  /// `HtmlRenderReport.wideContent` lists it.
   ///
   /// The clip is extended vertically, never horizontally, by the padding,
   /// border and background of inline boxes (a padded link or span on the
@@ -426,7 +453,7 @@ class HtmlRenderConfig {
     this.maxImageWidth,
     this.maxImageHeight,
     this.defaultTableCellSpacing = 0,
-    this.overflow = HtmlOverflowStrategy.clip,
+    this.overflow = HtmlOverflowStrategy.adaptive,
     this.fitToWidthMinScale = 0.5,
     this.fallbackHorizontalPadding = 0,
     this.documentDirection,
@@ -868,7 +895,9 @@ class HtmlRenderConfig {
   final double defaultTableCellSpacing;
 
   /// What happens to content wider than the view. Defaults to
-  /// [HtmlOverflowStrategy.clip].
+  /// [HtmlOverflowStrategy.adaptive]: the message reflows to the view's
+  /// width, and a block that cannot (a data table, a long `<pre>` line)
+  /// scrolls sideways on its own.
   final HtmlOverflowStrategy overflow;
 
   /// Scales the whole email down to fit a narrow viewport, the way a mobile mail
@@ -879,12 +908,14 @@ class HtmlRenderConfig {
   /// the viewport width on their own and are left at scale 1; only content that
   /// stays wider than the viewport (fixed-width/legacy layouts) is scaled down,
   /// so it's shown whole instead of clipped on the right. Off by default
-  /// (overflow is clipped, see [overflow]).
+  /// (see [overflow]).
   ///
   /// Lower bound for the [HtmlOverflowStrategy.fitToWidth] scale. Wider
-  /// content is re-laid out at a
-  /// narrower logical width once this floor is reached, keeping the painted
-  /// result inside the viewport without making text unreadably small.
+  /// content is re-laid out at a narrower logical width once this floor is
+  /// reached, keeping the painted result inside the viewport without making
+  /// text unreadably small. A line that does not wrap and a block with a
+  /// fixed width that are wider still are cut off at the right: a lower bound
+  /// shows them whole.
   final double fitToWidthMinScale;
 
   /// Optional host-selected space for sides without authored text gutters.
@@ -945,9 +976,9 @@ class HtmlRenderConfig {
   /// one. The dark-mode colour analysis has a budget of its own.
   final int maxCssMatchVisits;
 
-  /// How many layout containers (tables, `display:table` boxes and
-  /// `display:flex` rows) may nest inside each other before deeper ones are
-  /// rendered as plain block flow.
+  /// How many layout containers (tables, `display:table` boxes,
+  /// `display:flex` rows and `display:grid` boxes) may nest inside each
+  /// other before deeper ones are rendered as plain block flow.
   ///
   /// Real email designs rarely nest more than about ten tables, but every
   /// container level adds layout and intrinsic-sizing work, and generated or

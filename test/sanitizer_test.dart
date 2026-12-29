@@ -2,6 +2,8 @@ import 'package:html_email_renderer/src/parsing/html_email_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart' show Node;
 
+import 'support/perf.dart';
+
 void main() {
   test('cleans event attributes on the rendered root and its HTML ancestor', () {
     final root = HtmlEmailParser()
@@ -108,5 +110,38 @@ void main() {
       ).parse('${'<div>' * 300}x${'</div>' * 300}'),
       throwsA(isA<HtmlContentLimitException>()),
     );
+  });
+
+  test('many removed or replaced children keep the order of the others', () {
+    final html = StringBuffer();
+    for (var i = 0; i < 100; i++) {
+      html.write(
+        'a$i<input><!--c--><object><b>b$i</b><script></script></object>'
+        '<audio>c$i<source src="x"></audio><i>d$i</i>',
+      );
+    }
+    final root = parser.parse('<div>$html</div>').root;
+    expect(
+      root.text,
+      [for (var i = 0; i < 100; i++) 'a${i}b${i}c${i}d$i'].join(),
+    );
+    final div = root.querySelector('div')!;
+    expect(div.children, hasLength(200));
+    expect(div.nodes.every((node) => node.parent == div), isTrue);
+  });
+
+  test('removed and replaced elements take linear time', () {
+    // Node limits do not apply here: the default one allows 50,000 nodes.
+    parser.parse('<audio><p>a</p></audio><svg><a><rect/></a></svg><input>');
+    for (final (label, size, make) in <(String, int, String Function(int))>[
+      ('removed elements', 10000, (n) => '<input>' * n),
+      ('fallback content', 8000, (n) => '<audio>${'<p>a</p>' * n}</audio>'),
+      ('replaced elements', 8000, (n) => '<object><b>a</b></object>' * n),
+      ('links in an SVG', 8000, (n) => '<svg>${'<a><g/></a>' * n}</svg>'),
+      ('one link in an SVG', 14000, (n) => '<svg><a>${'<g/>' * n}</a></svg>'),
+      ('a <noscript>', 14000, (n) => '<noscript>${'<br>' * n}</noscript>'),
+    ]) {
+      expectLinearTime(label, size, (n) => parser.parse(make(n)));
+    }
   });
 }

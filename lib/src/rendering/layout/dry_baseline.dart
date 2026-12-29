@@ -1,8 +1,8 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// The memo of the outermost [cssDryBaselineOf] call in progress (debug
-/// builds only); see [cssDryMemo].
+/// The memo of the outermost [cssDryScope] in progress (debug builds only);
+/// see [cssDryMemo].
 Map<(RenderBox, Object, Object), Object?>? _scopeMemo;
 
 /// The dry baseline of [box] under [constraints], or null when it has none.
@@ -26,11 +26,23 @@ double? cssDryBaselineOf(
   RenderBox box,
   BoxConstraints constraints,
   TextBaseline baseline,
-) {
+) => cssDryScope(
+  () => cssDryMemo(
+    box,
+    baseline,
+    constraints,
+    () => box.getDryBaseline(constraints, baseline),
+  ),
+);
+
+/// Runs [compute], dry computations on arbitrary content, with
+/// [RenderObject.debugCheckingIntrinsics] set in debug builds: a box without
+/// a dry layout or baseline then reports none instead of throwing. Flutter's
+/// intrinsic and dry-layout caches are off meanwhile; [cssDryMemo] stands in
+/// for them, so nested content stays linear.
+T cssDryScope<T>(T Function() compute) {
   var outermost = false;
   assert(() {
-    // While Flutter checks intrinsics, a box that cannot compute a dry
-    // baseline reports null instead of throwing.
     if (!RenderObject.debugCheckingIntrinsics) {
       RenderObject.debugCheckingIntrinsics = true;
       outermost = true;
@@ -39,12 +51,7 @@ double? cssDryBaselineOf(
     return true;
   }());
   try {
-    return cssDryMemo(
-      box,
-      baseline,
-      constraints,
-      () => box.getDryBaseline(constraints, baseline),
-    );
+    return compute();
   } finally {
     assert(() {
       if (outermost) {
@@ -57,7 +64,7 @@ double? cssDryBaselineOf(
 }
 
 /// [compute], remembered for [owner], [kind] and [key] while the outermost
-/// [cssDryBaselineOf] call runs (Flutter's own caches are off then, and a
+/// [cssDryScope] runs (Flutter's own caches are off then, and a
 /// dry computation changes nothing, so the result cannot go stale);
 /// otherwise simply [compute].
 T cssDryMemo<T>(
@@ -95,11 +102,25 @@ class CssInlineBaseline extends SingleChildRenderObjectWidget {
 }
 
 class _RenderCssInlineBaseline extends RenderProxyBox {
+  /// The baselines given since the box last changed: the first answer for
+  /// some constraints stays, as in the cache Flutter keeps for dry and real
+  /// baselines together. Content with floats is only estimated before its
+  /// first layout, and the boxes around may not have changed when they ask
+  /// again after it: debug builds check that the answer is still the same.
+  final Map<(BoxConstraints, TextBaseline), double> _baselines = {};
+
+  @override
+  void markNeedsLayout() {
+    _baselines.clear();
+    super.markNeedsLayout();
+  }
+
   @override
   double? computeDistanceToActualBaseline(TextBaseline baseline) {
     final child = this.child;
     if (child == null) return null;
-    return child.getDistanceToActualBaseline(baseline) ?? child.size.height;
+    return _baselines[(constraints, baseline)] ??=
+        child.getDistanceToActualBaseline(baseline) ?? child.size.height;
   }
 
   @override
@@ -121,7 +142,8 @@ class _RenderCssInlineBaseline extends RenderProxyBox {
   ) {
     final child = this.child;
     if (child == null) return null;
-    return cssDryBaselineOf(child, constraints, baseline) ??
+    return _baselines[(constraints, baseline)] ??=
+        cssDryBaselineOf(child, constraints, baseline) ??
         computeDryLayout(constraints).height;
   }
 }

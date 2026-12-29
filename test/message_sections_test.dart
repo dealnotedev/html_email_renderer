@@ -3,11 +3,20 @@ import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart' as dom;
 
+import 'support/client_messages.dart';
+
 /// A parsed message and its detected sections.
 class _Scan {
-  _Scan(String html, {bool Function(dom.Element)? isHidden})
-    : email = HtmlEmailParser().parse(html) {
-    sections = detectHtmlSections(email.root, isHidden: isHidden);
+  _Scan(
+    String html, {
+    String? messageSubject,
+    bool Function(dom.Element)? isHidden,
+  }) : email = HtmlEmailParser().parse(html) {
+    sections = detectHtmlSections(
+      email.root,
+      messageSubject: messageSubject,
+      isHidden: isHidden,
+    );
   }
 
   final ParsedEmail email;
@@ -107,10 +116,11 @@ void main() {
 
     test('from the hr before div#divRplyFwdMsg', () {
       final scan = _Scan(
+        messageSubject: 'FW: Plans',
         '$_reply<hr id="rule" style="display:inline-block;width:98%">'
         '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Ann Example<br>'
         '<b>Sent:</b> Monday, March 3, 2025 10:00 AM<br><b>To:</b> Bob<br>'
-        '<b>Subject:</b> FW: Plans</div><p id="quoted">Old</p>',
+        '<b>Subject:</b> Plans</div><p id="quoted">Old</p>',
       );
       final section = scan.only;
       expect(section.contains(scan.byId('rule')), isTrue);
@@ -161,9 +171,10 @@ void main() {
     test('a FW: subject is a forward; a full border is not a header', () {
       expect(
         _Scan(
-          '<div style="border:none;border-top:solid #B5C4DF 1.0pt">'
+          '$_reply<div style="border:none;border-top:solid #B5C4DF 1.0pt">'
           '<p><b>Von:</b> Ann<br><b>Gesendet:</b> Montag<br><b>An:</b> Bob<br>'
-          '<b>Betreff:</b> WG: Pläne</p></div><p>Old</p>',
+          '<b>Betreff:</b> Pläne</p></div><p>Old</p>',
+          messageSubject: 'WG: Pläne',
         ).only.kind,
         HtmlMessageSectionKind.forward,
       );
@@ -481,6 +492,288 @@ void main() {
       expect(quote.nestedQuoteDepth, 2);
       expect(quote.isTrailing, isTrue);
       expect(quote.hasContentBefore, isTrue);
+    });
+  });
+
+  group('replies and forwards of mail clients', () {
+    /// The only section of [html], checked to hold the original text and
+    /// not the [note].
+    HtmlQuotedSection only(String html, String note) {
+      final analysis = analyzeHtmlEmail(html);
+      final section = analysis.quotedSections.single;
+      final text = analysis.plainText.substring(
+        section.plainTextRange.start,
+        section.plainTextRange.end,
+      );
+      expect(text, contains(clientOriginal));
+      expect(text, isNot(contains(note)));
+      expect(analysis.previewText, startsWith(note));
+      expect(analysis.plainTextWithoutQuotes, isNot(contains(clientOriginal)));
+      return section;
+    }
+
+    for (final MapEntry(key: client, value: message)
+        in clientForwards.entries) {
+      test('$client: a forward', () {
+        for (final note in ['FYI', 'Could you check these numbers for me?']) {
+          expect(
+            only(message(note), note).kind,
+            HtmlMessageSectionKind.forward,
+            reason: note,
+          );
+        }
+      });
+    }
+
+    for (final MapEntry(key: client, value: message) in clientReplies.entries) {
+      test('$client: a reply', () {
+        for (final note in ['OK', 'Sounds good, see you on Friday.']) {
+          final section = only(message(note), note);
+          expect(section.kind, HtmlMessageSectionKind.quote, reason: note);
+          expect(section.isTrailing, isTrue);
+          expect(section.attribution, contains('Ann Example'));
+        }
+      });
+    }
+
+    for (final MapEntry(key: client, value: message)
+        in ambiguousClients.entries) {
+      test('$client: without a subject the note decides', () {
+        for (final (note, kind) in [
+          ('FYI', HtmlMessageSectionKind.forward),
+          ('Please see below.', HtmlMessageSectionKind.forward),
+          ('Пересылаю для информации.', HtmlMessageSectionKind.forward),
+          ('Sounds good, see you on Friday.', HtmlMessageSectionKind.quote),
+          ('Thanks!', HtmlMessageSectionKind.quote),
+        ]) {
+          expect(only(message(note), note).kind, kind, reason: note);
+        }
+      });
+    }
+  });
+
+  group('the message subject', () {
+    test('decides for the clients that mark replies and forwards alike', () {
+      for (final MapEntry(key: client, value: message)
+          in ambiguousClients.entries) {
+        for (final note in ['FYI', 'Sounds good, see you on Friday.']) {
+          for (final (subject, kind) in [
+            ('FW: Budget', HtmlMessageSectionKind.forward),
+            ('Переслано: Budget', HtmlMessageSectionKind.forward),
+            ('[EXTERNAL] WG: Budget', HtmlMessageSectionKind.forward),
+            ('RE: FW: Budget', HtmlMessageSectionKind.quote),
+            ('AW: Budget', HtmlMessageSectionKind.quote),
+          ]) {
+            final html = message(note);
+            final reason = '$client, $subject, $note';
+            final section = _Scan(html, messageSubject: subject).sections.last;
+            expect(section.kind, kind, reason: reason);
+            expect(section.isAmbiguous, isTrue, reason: reason);
+            final analysis = analyzeHtmlEmail(
+              html,
+              options: HtmlAnalysisOptions(messageSubject: subject),
+            );
+            expect(analysis.quotedSections.single.kind, kind, reason: reason);
+          }
+        }
+      }
+    });
+
+    test('is part of the analysis options and reaches the isolate', () async {
+      const options = HtmlAnalysisOptions(messageSubject: 'FW: Budget');
+      expect(options, isNot(const HtmlAnalysisOptions()));
+      expect(
+        options,
+        const HtmlAnalysisOptions().copyWith(messageSubject: 'FW: Budget'),
+      );
+      expect(
+        options.hashCode,
+        const HtmlAnalysisOptions(messageSubject: 'FW: Budget').hashCode,
+      );
+      expect(options.copyWith(width: 320).messageSubject, 'FW: Budget');
+      expect(
+        options.copyWith(clearMessageSubject: true),
+        const HtmlAnalysisOptions(),
+      );
+      final html = ambiguousClients['Outlook on the web']!('Sounds good.');
+      final analysis = await analyzeHtmlEmailInIsolate(html, options: options);
+      expect(analysis.quotedSections.single.isForward, isTrue);
+      expect(analysis, analyzeHtmlEmail(html, options: options));
+    });
+
+    test('without a prefix leaves it to the note', () {
+      final message = ambiguousClients['Outlook on the web']!;
+      expect(
+        _Scan(message('FYI'), messageSubject: 'Budget').only.kind,
+        HtmlMessageSectionKind.forward,
+      );
+      expect(
+        _Scan(message('Sounds good.'), messageSubject: 'Budget').only.kind,
+        HtmlMessageSectionKind.quote,
+      );
+    });
+
+    test('does not overrule a client that says what it quotes', () {
+      expect(
+        _Scan(
+          clientForwards['Gmail']!('FYI'),
+          messageSubject: 'Re: Budget',
+        ).only.kind,
+        HtmlMessageSectionKind.forward,
+      );
+      expect(
+        _Scan(
+          clientReplies['Gmail']!('Sounds good.'),
+          messageSubject: 'Fwd: Budget',
+        ).only.kind,
+        HtmlMessageSectionKind.quote,
+      );
+    });
+
+    test('of the quoted message says nothing', () {
+      String message(String subject) =>
+          '$_reply<hr><div id="divRplyFwdMsg"><b>From:</b> Ann<br><b>Sent:</b> '
+          'Monday<br><b>To:</b> Bob<br><b>Subject:</b> $subject</div><p>Old</p>';
+      expect(
+        _Scan(message('FW: Plans')).only.kind,
+        HtmlMessageSectionKind.quote,
+      );
+      expect(
+        _Scan(message('RE: Plans'), messageSubject: 'FW: Plans').only.kind,
+        HtmlMessageSectionKind.forward,
+      );
+    });
+  });
+
+  group('the note above a message', () {
+    HtmlMessageSectionKind kindUnder(String above) => analyzeHtmlEmail(
+      '$above<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">'
+      '<b>From:</b> Ann</div><p>Old</p>',
+    ).quotedSections.single.kind;
+
+    test('leaves out signatures and hidden text', () {
+      expect(
+        kindUnder(
+          '<div style="display:none">A preview line of some length.</div>'
+          '<div>FYI <span style="font-size:0">more hidden text</span></div>'
+          '<div id="Signature">Bob Example, Example Inc.</div>',
+        ),
+        HtmlMessageSectionKind.forward,
+      );
+    });
+
+    test('is the whole text above, not its first line', () {
+      expect(kindUnder('<div>Hi</div>'), HtmlMessageSectionKind.forward);
+      expect(
+        kindUnder('<div>Hi</div><div>Friday is fine with me.</div>'),
+        HtmlMessageSectionKind.quote,
+      );
+      expect(kindUnder(''), HtmlMessageSectionKind.forward);
+    });
+
+    test('points at the message only when it is short', () {
+      expect(
+        kindUnder('<p>I went through the plan below.</p>'),
+        HtmlMessageSectionKind.forward,
+      );
+      expect(
+        kindUnder(
+          '<p>I went through the plan below, and I agree with all of it but '
+          'the dates: the second phase needs two more weeks.</p>',
+        ),
+        HtmlMessageSectionKind.quote,
+      );
+    });
+  });
+
+  group('answers written inside a quote container', () {
+    for (final MapEntry(key: client, value: html)
+        in interleavedReplies.entries) {
+      test('$client: stay out of the quoted sections', () {
+        final analysis = analyzeHtmlEmail(html);
+        expect(analysis.quotedSections, isNotEmpty);
+        for (final answer in [
+          'First answer: on Monday.',
+          'Second answer: we do.',
+        ]) {
+          expect(analysis.previewText, contains(answer));
+          expect(analysis.plainTextWithoutQuotes, contains(answer));
+        }
+        for (final quoted in ['When do we start?', 'Who pays?']) {
+          expect(analysis.plainText, contains(quoted));
+          expect(analysis.plainTextWithoutQuotes, isNot(contains(quoted)));
+        }
+        expect(analysis.quotedSections.first.isTrailing, isFalse);
+        expect(
+          analysis.quotedSections.first.attribution,
+          contains('Ann Example <ann@example.com> wrote:'),
+        );
+      });
+    }
+
+    test('text above the attribution is not quoted either', () {
+      final analysis = analyzeHtmlEmail(
+        '<div class="gmail_quote"><div>Fine with me.</div><div '
+        'class="gmail_attr">$_gmailAttribution</div><blockquote '
+        'class="gmail_quote">Old</blockquote></div>',
+      );
+      final quote = analysis.quotedSections.single;
+      expect(quote.isTrailing, isTrue);
+      expect(quote.hasContentBefore, isTrue);
+      expect(analysis.plainTextWithoutQuotes, 'Fine with me.');
+    });
+  });
+
+  group('quote containers that are not split', () {
+    test(
+      'a client that quotes without a block, with an older quote inside',
+      () {
+        for (final html in [
+          '$_reply<div class="yahoo_quoted"><div>On Mon, Mar 3, 2025, Ann '
+              '&lt;ann@example.com&gt; wrote:</div><div>Fine with me.</div>'
+              '<blockquote type="cite">Older</blockquote><div>Ann</div></div>',
+          '$_reply<div class="gmail_quote"><div class="gmail_attr">'
+              '$_gmailAttribution</div><div>Fine with me.</div><div '
+              'class="gmail_quote"><blockquote class="gmail_quote">Older'
+              '</blockquote></div><div>Ann</div></div>',
+        ]) {
+          final analysis = analyzeHtmlEmail(html);
+          expect(analysis.quotedSections, hasLength(1), reason: html);
+          expect(
+            analysis.plainTextWithoutQuotes,
+            'Thanks, sounds good.',
+            reason: html,
+          );
+        }
+      },
+    );
+
+    test('zero-width characters around the quoted text are no answer', () {
+      for (final html in [
+        '$_reply<div class="gmail_quote"><div class="gmail_attr">'
+            '$_gmailAttribution</div><div>\u200b</div><blockquote '
+            'class="gmail_quote">Older</blockquote>\ufeff</div>',
+        '$_reply<div class="protonmail_quote">$_gmailAttribution<br>\u200b<br>'
+            '<blockquote class="protonmail_quote" type="cite">Older'
+            '</blockquote>\u200b</div>',
+      ]) {
+        final analysis = analyzeHtmlEmail(html);
+        final quote = analysis.quotedSections.single;
+        expect(quote.attribution, contains('ann@example.com'), reason: html);
+        expect(quote.isTrailing, isTrue, reason: html);
+        expect(analysis.previewText, 'Thanks, sounds good.', reason: html);
+      }
+    });
+
+    test('a forward with quotes in it', () {
+      final analysis = analyzeHtmlEmail(
+        '<div>FYI</div><div class="gmail_quote"><div class="gmail_attr">'
+        '---------- Forwarded message ---------<br>From: Ann</div><p>Ann</p>'
+        '<blockquote class="gmail_quote">Older</blockquote><p>Regards</p>'
+        '</div>',
+      );
+      expect(analysis.quotedSections.single.isForward, isTrue);
+      expect(analysis.plainTextWithoutQuotes, 'FYI');
     });
   });
 

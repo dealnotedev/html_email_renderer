@@ -9,10 +9,12 @@ import 'package:flutter/rendering.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:html_email_renderer/src/rendering/layout/block_column.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_flex_box.dart';
+import 'package:html_email_renderer/src/rendering/layout/css_grid_box.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/collapsed_borders.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/column_widths.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/render_css_table.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/row_heights.dart';
+import 'package:html_email_renderer/src/rendering/layout/dry_baseline.dart';
 import 'package:html_email_renderer/src/rendering/layout/float_flow.dart';
 import 'package:html_email_renderer/src/rendering/layout/negative_margin.dart';
 import 'package:html_email_renderer/src/rendering/layout/percent_boxes.dart';
@@ -193,6 +195,27 @@ final _boxes = <String, Widget Function()>{
       CssFlexItemSpec(basis: CssLength(30, CssLengthUnit.px)),
     ],
     children: [_text(_words), _text('Second')],
+  ),
+  // A grid has no baseline: in a line it sits on its bottom edge.
+  'CssGridBox': () => CssInlineBaseline(
+    child: CssGridBox(
+      tracks: const [CssGridTrack.flex(1), CssGridTrack.fixed(60)],
+      columnGap: 6,
+      rowGap: 4,
+      children: [_text(_words), _text('Fixed'), _text('Second row')],
+    ),
+  ),
+  'CssGridBox (content and percent columns, rtl)': () => CssInlineBaseline(
+    child: CssGridBox(
+      tracks: const [
+        CssGridTrack.auto(),
+        CssGridTrack.percent(25),
+        CssGridTrack.auto(),
+      ],
+      columnGap: 3,
+      textDirection: TextDirection.rtl,
+      children: [_text(_words), _text('Quarter'), _text(_words)],
+    ),
   ),
   'PercentMaxWidthBox': () =>
       PercentMaxWidthBox(widthFactor: 0.5, maxWidth: 120, child: _text(_words)),
@@ -397,6 +420,9 @@ void main() {
         '<div style="display:table-cell">Cell three</div></div>'
         '<div style="display:flex"><div style="flex:1">Flex one</div>'
         '<div style="width:100px">Flex two</div></div>'
+        '<div style="display:grid;grid-template-columns:auto 30% 1fr;'
+        'gap:3px"><div>Grid one</div><div style="height:100%">Two</div>'
+        '<div>Three</div><div>Four</div></div>'
         '<p style="padding:5%">Padded <span style="display:inline-block;'
         'width:50%;max-width:200px">inline box</span></p>';
     await _withIntrinsicChecks(

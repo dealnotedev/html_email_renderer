@@ -12,6 +12,7 @@ import '../html_link_info.dart';
 import '../text_wrapping.dart';
 import '../builder/inline_flow.dart' show InlineWrap;
 import '../html_render_context.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/percent_boxes.dart';
 import '../fragment_targets.dart';
 import '../link_gestures.dart';
@@ -106,22 +107,31 @@ class AnchorHandler extends HtmlElementHandler {
     final hasInlineBoxStyling = _linkNeedsInlineBox(context.style);
     final plainInlineBlockText =
         isInlineBlock && !hasInlineBoxStyling && _isPlainInlineText(children);
-    // A percent width (e.g. width:100%) makes an inline-block button fill its
-    // container; otherwise inline-block sizes to its content.
-    final fillsWidth = context.style.width?.unit == CssLengthUnit.percent;
+    // An inline-block button with a percent width: a box of that share of
+    // the line, in the line like any inline-block.
+    if (isInlineBlock &&
+        context.style.width?.unit == CssLengthUnit.percent &&
+        session.canNestBox) {
+      return [
+        session.inline.percentInlineBlockOf(
+          context.builder.flow(children, context.style),
+          element,
+          context.style,
+          wrapBox: link == null ? null : _linkBox(link),
+        ),
+      ];
+    }
     final wrapsFullWidthTable =
         isInlineBlock && _wrapsSingleFullWidthTable(element);
 
-    // Full-width block box: an explicit block, an inline-block CTA that wants
-    // 100% width (a button filling a cell), an email-card link that wraps a
-    // single full-width table, or inline content that wraps a block (e.g. a
+    // Full-width block box: an explicit block, an email-card link that wraps
+    // a single full-width table, or inline content that wraps a block (e.g. a
     // linked block image).
     final asBlock =
         display == CssDisplay.block ||
         // A list-item link is a block box: its whole border box is the
         // link, not only its text.
         display == CssDisplay.listItem ||
-        (isInlineBlock && fillsWidth) ||
         wrapsFullWidthTable ||
         (hasBlock && !isInlineBlock);
     // Content-sized inline box: an inline-block button (padding/bg/radius) that
@@ -160,10 +170,12 @@ class AnchorHandler extends HtmlElementHandler {
                 ? PlaceholderAlignment.bottom
                 : PlaceholderAlignment.aboveBaseline,
             baseline: TextBaseline.alphabetic,
-            child: PercentMaxWidthBox(
-              widthFactor: 1,
-              maxWidth: context.builder.availableWidth,
-              child: widget,
+            child: SelfScaledInlineBox(
+              child: PercentMaxWidthBox(
+                widthFactor: 1,
+                maxWidth: context.builder.availableWidth,
+                child: widget,
+              ),
             ),
           ),
         ),
@@ -172,6 +184,8 @@ class AnchorHandler extends HtmlElementHandler {
 
     if (asInlineBox) {
       Widget content;
+      // A button that is only an icon grows with it.
+      var picture = false;
       final soleWidget = _soleWidget(children);
       final hasFixedWidth =
           context.style.width != null &&
@@ -197,6 +211,7 @@ class AnchorHandler extends HtmlElementHandler {
         // fixed-width box (e.g. a round 38px button); a width-less app-store
         // badge must keep its own size, not fill the line (which would push the
         // sibling badge onto a second row).
+        picture = !inlineImage && isInlineImageBox(soleWidget);
         content = inlineImage
             ? context.builder.flow(children, context.style)
             : hasFixedWidth
@@ -240,7 +255,14 @@ class AnchorHandler extends HtmlElementHandler {
       }
       // Placed in the line by its `vertical-align`, like any inline-block:
       // the baseline of its last line on the line's baseline by default.
-      return [session.inline.inlineBlockOf(box, element, context.style)];
+      return [
+        session.inline.inlineBlockOf(
+          box,
+          element,
+          context.style,
+          picture: picture,
+        ),
+      ];
     }
 
     // Plain inline link. Drop whitespace-only spans at the link's edges (e.g.
@@ -496,7 +518,7 @@ class AnchorHandler extends HtmlElementHandler {
 
   static WidgetSpan _spacer(double width) => InlineSpacerSpan(
     alignment: PlaceholderAlignment.middle,
-    child: SizedBox(width: width),
+    child: SelfScaledInlineBox(child: SizedBox(width: width)),
   );
 
   /// Attaches [recognizer] (and hover reporting) to every text-bearing leaf

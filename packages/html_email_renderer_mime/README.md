@@ -43,6 +43,11 @@ resources. They honor a supplied base URI and a configured or custom resolver.
 To customize remote image loading while keeping local MIME lookups, create
 `HtmlRenderConfig(imageResolver: email.imageResolver(remoteImages: policy))`.
 
+When `HtmlRenderConfig.quotedText` folds quoted text, both helpers pass the
+message's subject along, so an Outlook forward stays visible and a reply folds
+its history. For an analysis that agrees with the view, use
+`analyzeHtmlEmail(email.html!, options: email.analysisOptions())`.
+
 ## Body selection
 
 For an alternative, the parser selects the last usable HTML variant, keeps an

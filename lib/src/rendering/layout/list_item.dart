@@ -166,7 +166,7 @@ class RenderCssListItem extends RenderBox
 
   /// The block of the content that takes part in a flow around floats,
   /// with its offset in the content.
-  (CssFloatParticipant, Offset)? get _participant {
+  (CssFloatParticipant, Offset, CssFloatScope)? get _participant {
     final content = _content;
     return content == null ? null : cssFloatParticipantIn(content);
   }
@@ -362,12 +362,16 @@ class RenderCssListItem extends RenderBox
     double? contentBaseline;
     if (content != null) {
       // The floats around the item are around its content.
-      if (_participant case (final participant, final inset)) {
+      if (_participant case (final participant, final inset, final scope)) {
         final floats = floatExclusions;
         invokeLayoutCallback<BoxConstraints>(
-          (_) => participant.floatExclusions = floats == null
-              ? null
-              : [for (final float in floats) float.shift(-inset)],
+          (_) => floats == null
+              ? participant.leaveFlow()
+              : participant.joinFlow(
+                  [for (final float in floats) float.shift(-inset)],
+                  painter: scope == CssFloatScope.flow ? this : null,
+                  holdsFloats: holdsFloats || scope == CssFloatScope.clipped,
+                ),
         );
       }
       content.layout(constraints, parentUsesSize: true);
@@ -435,16 +439,85 @@ class RenderCssListItem extends RenderBox
         (marker.getDistanceToActualBaseline(baseline) ?? marker.size.height);
   }
 
+  /// The part of the content whose floats and positioned boxes this item
+  /// paints, or has its own [painter] paint, with its offset in the item.
+  (CssFloatParticipant, Offset)? get _painted {
+    final participant = _participant?.$1;
+    return participant == null || !identical(participant.painter, this)
+        ? null
+        : (participant, cssOffsetIn(participant, this));
+  }
+
+  @override
+  bool get holdsPositioned => _painted?.$1.holdsPositioned ?? false;
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final content = _content;
     if (content != null) context.paintChild(content, offset);
+    if (painter != null) return;
+    paintFloats(context, offset);
+    paintPositioned(context, offset);
+  }
+
+  // The marker is inline content: a float beside the item does not cover it.
+  @override
+  void paintFloats(PaintingContext context, Offset offset) {
+    if (_painted case (final content, final at)) {
+      content.paintFloats(context, offset + at);
+    }
     final marker = _marker;
     if (marker != null) context.paintChild(marker, offset + _markerOffset);
   }
 
   @override
+  void paintPositioned(PaintingContext context, Offset offset) {
+    if (_painted case (final content, final at)) {
+      content.paintPositioned(context, offset + at);
+    }
+  }
+
+  @override
+  bool hitTestFloats(BoxHitTestResult result, {required Offset position}) =>
+      _hitPainted(
+        result,
+        position,
+        (content, result, local) =>
+            content.hitTestFloats(result, position: local),
+      );
+
+  @override
+  bool hitTestPositioned(BoxHitTestResult result, {required Offset position}) =>
+      _hitPainted(
+        result,
+        position,
+        (content, result, local) =>
+            content.hitTestPositioned(result, position: local),
+      );
+
+  bool _hitPainted(
+    BoxHitTestResult result,
+    Offset position,
+    bool Function(CssFloatParticipant, BoxHitTestResult, Offset) hitTest,
+  ) {
+    if (_painted case (final content, final at)) {
+      final hit = result.addWithPaintOffset(
+        offset: at,
+        position: position,
+        hitTest: (result, local) => hitTest(content, result, local),
+      );
+      if (hit) cssAddHitPath(result, content, this, position);
+      return hit;
+    }
+    return false;
+  }
+
+  @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (hitTestPositioned(result, position: position) ||
+        hitTestFloats(result, position: position)) {
+      return true;
+    }
     for (final child in [?_content, ?_marker]) {
       final parentData = child.parentData! as BoxParentData;
       final hit = result.addWithPaintOffset(
@@ -457,6 +530,9 @@ class RenderCssListItem extends RenderBox
     }
     return false;
   }
+
+  @override
+  Rect get semanticBounds => cssBoundsWithFloats(this);
 
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
@@ -509,6 +585,9 @@ class RenderCssListSemantics extends RenderProxyBox {
   RenderCssListSemantics({RenderBox? child}) : super(child);
 
   final _wrappers = Expando<SemanticsNode>('CssListItemRole');
+
+  @override
+  Rect get semanticBounds => cssBoundsWithFloats(this);
 
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {

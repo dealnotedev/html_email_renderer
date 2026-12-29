@@ -66,6 +66,30 @@ final class CssSelector {
   /// combination no element satisfies.
   final bool neverMatches;
 
+  /// For a selector of the `::before` or `::after` boxes of elements
+  /// ([generatedBox]), the selector of those elements, with the specificity
+  /// of this one; null for any other selector and when no element matches
+  /// anyway (`a:hover::after`).
+  late final CssSelector? originating = () {
+    final last = _compounds.last;
+    if (generatedBox == null || last.originNeverMatches) return null;
+    final origin = CssSelector._(
+      List.unmodifiable([
+        ..._compounds.take(_compounds.length - 1),
+        last.withoutPseudoElement(),
+      ]),
+      _combinators,
+    );
+    return origin.neverMatches ? null : origin;
+  }();
+
+  /// `before` or `after` for a selector ending in that pseudo-element, else
+  /// null.
+  String? get generatedBox => switch (_compounds.last.pseudoElement) {
+    final name && ('before' || 'after') => name,
+    _ => null,
+  };
+
   /// The specificity as (ids, classes, types), per Selectors Level 4:
   /// `:is()`, `:not()` and `:has()` count their most specific argument and
   /// `:where()` counts nothing.
@@ -346,7 +370,8 @@ final class _Compound {
     this.rest = const [],
     this.anchor = false,
     this.neverMatches = false,
-    this.pseudoElement = false,
+    this.pseudoElement,
+    this.originNeverMatches = false,
     this.specificity = (0, 0, 0),
   });
 
@@ -359,8 +384,22 @@ final class _Compound {
   final List<_Simple> rest;
   final bool anchor;
   final bool neverMatches;
-  final bool pseudoElement;
+
+  /// The name of the pseudo-element the compound ends in, or null.
+  final String? pseudoElement;
+
+  /// With a [pseudoElement], whether no element has it.
+  final bool originNeverMatches;
   final (int, int, int) specificity;
+
+  _Compound withoutPseudoElement() => _Compound(
+    tag: tag,
+    id: id,
+    classes: classes,
+    rest: rest,
+    neverMatches: originNeverMatches,
+    specificity: specificity,
+  );
 
   bool matches(CssElementData e, CssMatchContext c) {
     c.visit();
@@ -887,7 +926,9 @@ final class _FormState extends _Simple {
     }
     if (_inRange(element, tag, type) == false) return false;
     final pattern = attributes['pattern'];
-    if (pattern != null && _textPatternTypes.contains(type)) {
+    if (pattern != null &&
+        _textPatternTypes.contains(type) &&
+        _isQuickPattern(pattern, value.length)) {
       try {
         final regex = RegExp('^(?:$pattern)\$', unicode: true);
         if (!regex.hasMatch(value)) return false;
@@ -896,6 +937,37 @@ final class _FormState extends _Simple {
       }
     }
     return true;
+  }
+
+  /// Whether matching [length] characters against [pattern], an expression
+  /// the message brings along, ends soon whatever they are: matching
+  /// backtracks, so a repeated group (`(a+)+b`) or many repeated terms could
+  /// take practically forever. Such a pattern is ignored.
+  static bool _isQuickPattern(String pattern, int length) {
+    if (pattern.length > 1000) return false;
+    // The possible ways to match, as a power of two: each repetition ends at
+    // one of the characters, each option doubles them.
+    var ways = 0;
+    var inClass = false;
+    var afterGroup = false;
+    for (var i = 0; i < pattern.length; i++) {
+      final char = pattern[i];
+      switch (char) {
+        case r'\':
+          i++;
+        case '[':
+          inClass = true;
+        case ']':
+          inClass = false;
+        case '*' || '+' || '{' when !inClass:
+          if (afterGroup) return false;
+          ways += length.bitLength;
+        case '?' || '|' when !inClass:
+          ways++;
+      }
+      afterGroup = char == ')' && !inClass;
+    }
+    return ways <= 20;
   }
 
   static const _textPatternTypes = {
@@ -1110,7 +1182,7 @@ final class _CompoundBuilder {
   final classes = <String>[];
   final rest = <_Simple>[];
   bool neverMatches;
-  bool pseudoElement = false;
+  String? pseudoElement;
   int _ids = 0;
   int _classes = 0;
 
@@ -1141,9 +1213,8 @@ final class _CompoundBuilder {
     }
   }
 
-  void addPseudoElement() {
-    pseudoElement = true;
-    neverMatches = true;
+  void addPseudoElement(String name) {
+    pseudoElement = name;
     types++;
   }
 
@@ -1155,8 +1226,9 @@ final class _CompoundBuilder {
       id: id,
       classes: classes.isEmpty ? const [] : List.unmodifiable(classes),
       rest: rest.isEmpty ? const [] : List.unmodifiable(rest),
-      neverMatches: neverMatches,
+      neverMatches: neverMatches || pseudoElement != null,
       pseudoElement: pseudoElement,
+      originNeverMatches: neverMatches,
       specificity: (_ids, _classes, types),
     );
   }
@@ -1255,7 +1327,7 @@ final class _SelectorParser {
       i = next;
       if (i >= e) break;
       // Nothing may follow a pseudo-element.
-      if (compound.pseudoElement) return null;
+      if (compound.pseudoElement != null) return null;
       final afterSpace = t.skipWhitespace(i, e);
       final combinator = _combinator(afterSpace);
       if (combinator != null) {
@@ -1349,7 +1421,7 @@ final class _SelectorParser {
       } else if (token.type == CssTokenType.colon) {
         final next = _pseudo(i, end, compound, afterPseudoElement);
         if (next == null) return null;
-        afterPseudoElement = compound.pseudoElement;
+        afterPseudoElement = compound.pseudoElement != null;
         i = next;
       } else {
         // `.` followed by an identifier.
@@ -1382,7 +1454,7 @@ final class _SelectorParser {
       final name = cssAsciiLowerCase(token.value);
       if (_legacyPseudoElements.contains(name)) {
         if (afterPseudoElement || _depth > 0) return null;
-        compound.addPseudoElement();
+        compound.addPseudoElement(name);
         return j + 1;
       }
       if (afterPseudoElement && !_userActionPseudoClasses.contains(name)) {
@@ -1416,16 +1488,16 @@ final class _SelectorParser {
       if (!_pseudoElements.contains(name) && !name.startsWith('-webkit-')) {
         return null;
       }
-      compound.addPseudoElement();
+      compound.addPseudoElement(name);
       return j + 1;
     }
     if (token is CssFunctionToken) {
       final close = t.closeOf(j);
-      if (close >= end ||
-          !_functionalPseudoElements.contains(cssAsciiLowerCase(token.name))) {
+      final name = cssAsciiLowerCase(token.name);
+      if (close >= end || !_functionalPseudoElements.contains(name)) {
         return null;
       }
-      compound.addPseudoElement();
+      compound.addPseudoElement(name);
       return close + 1;
     }
     return null;
@@ -1872,6 +1944,8 @@ class CssMatchContext {
   static List<String> _splitClasses(String? value) {
     if (value == null || value.isEmpty) return const [];
     List<String>? classes;
+    // The classes of a long list, so that each lookup is constant time.
+    Set<String>? seen;
     final n = value.length;
     var i = 0;
     while (i < n) {
@@ -1885,7 +1959,10 @@ class CssMatchContext {
       if (i > start) {
         final name = i - start == n ? value : value.substring(start, i);
         classes ??= <String>[];
-        if (!classes.contains(name)) classes.add(name);
+        final isNew = classes.length < 8
+            ? !classes.contains(name)
+            : (seen ??= classes.toSet()).add(name);
+        if (isNew) classes.add(name);
       }
     }
     return classes ?? const [];

@@ -8,6 +8,7 @@ import 'package:html_email_renderer/src/rendering/paint/css_background_painter.d
 import 'package:html_email_renderer/src/rendering/paint/css_box_decoration.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/hosts.dart';
 import 'support/perf_budget.dart';
 
 // Backgrounds painted by the CSS box decoration, compared with Chrome 159
@@ -323,6 +324,435 @@ void main() {
       );
       expect(pixel(0, 0), _rgb(255, 255, 255));
       expect(pixel(50, 20), _rgb(255, 0, 0));
+    });
+  });
+
+  // The test font draws every letter as a square of the font size, so a
+  // pixel inside a letter has the exact colour of the background there.
+  group('background-clip: text', () {
+    const gradient = 'background-image:linear-gradient(90deg,#f00,#00f);';
+    const clipped = '${gradient}background-clip:text;color:transparent;';
+    const line = 'margin:0;font-size:20px;line-height:20px;font-weight:400;';
+    final white = _rgb(255, 255, 255, tolerance: 0);
+    // The gradient over [width] px, [x] px from its start.
+    Matcher at(double x, {double width = 200}) => _rgb(
+      (255 * (1 - x / width)).round(),
+      0,
+      (255 * x / width).round(),
+      tolerance: 4,
+    );
+
+    testWidgets('every way to write it paints the gradient in the glyphs', (
+      tester,
+    ) async {
+      for (final css in [
+        clipped,
+        '$gradient-webkit-background-clip:text;color:transparent',
+        'background:linear-gradient(90deg,#f00,#00f);'
+            '-webkit-background-clip:text;color:transparent',
+        'background:linear-gradient(90deg,#f00,#00f) text;color:transparent',
+        'color:#080;$gradient-webkit-background-clip:text;'
+            '-webkit-text-fill-color:transparent',
+        // An unknown value keeps the earlier one.
+        '${clipped}background-clip:bogus',
+      ]) {
+        final pixel = await _render(
+          tester,
+          '<h1 style="$line width:200px;$css">XX XX</h1>',
+        );
+        expect(pixel(10, 10), at(10), reason: css);
+        expect(pixel(90, 10), at(90), reason: css);
+        // Between the words and after the text: no bar.
+        expect(pixel(50, 10), white, reason: css);
+        expect(pixel(150, 10), white, reason: css);
+      }
+    });
+
+    testWidgets('a later background shorthand resets the clip', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<h1 style="$line width:200px;-webkit-background-clip:text;'
+        'background:linear-gradient(90deg,#f00,#00f)">XX</h1>',
+      );
+      expect(pixel(10, 10), _rgb(0, 0, 0));
+      expect(pixel(150, 10), at(150));
+    });
+
+    testWidgets('is sized to the box: aligned, spaced and wrapped text', (
+      tester,
+    ) async {
+      final centred = await _render(
+        tester,
+        '<div style="width:200px"><h1 style="$line text-align:center;$clipped">'
+        'XX</h1></div>',
+      );
+      expect(centred(70, 10), white);
+      expect(centred(90, 10), at(90));
+      expect(centred(110, 10), at(110));
+      final spaced = await _render(
+        tester,
+        '<h1 style="$line width:200px;letter-spacing:20px;$clipped">XX</h1>',
+      );
+      // Chrome: the spacing follows each letter; the engine puts half of it
+      // on each side.
+      expect([
+        for (var x = 0; x < 200; x++)
+          if (spaced(x, 10) != const Color(0xffffffff)) x,
+      ], hasLength(40));
+      final wrapped = await _render(
+        tester,
+        '<h1 style="$line width:200px;$clipped">XXXXXXXX XXXX</h1>',
+      );
+      expect(wrapped(150, 10), at(150));
+      expect(wrapped(10, 30), at(10));
+      expect(wrapped(70, 30), at(70));
+      expect(wrapped(90, 30), white);
+    });
+
+    testWidgets('positions the layers in the padding box', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<div style="$line width:100px;padding:10px 40px;'
+        'border:10px solid #0f0;$clipped">XXXXX</div>',
+      );
+      // 180px of padding box, from x = 10; the text starts at x = 50.
+      expect(pixel(5, 20), _rgb(0, 255, 0));
+      expect(pixel(30, 30), white);
+      expect(pixel(60, 30), at(50, width: 180));
+      expect(pixel(140, 30), at(130, width: 180));
+    });
+
+    testWidgets('a table cell, over the background of its row', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<table cellspacing="0" cellpadding="0"><tr style="background:#ff0">'
+        '<td style="$line width:200px;$clipped">XX</td></tr></table>',
+      );
+      expect(pixel(10, 10), at(10));
+      expect(pixel(150, 10), _rgb(255, 255, 0));
+    });
+
+    testWidgets('text scale', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final pixel = await _render(
+        tester,
+        '<h1 style="$line width:200px;$clipped">XX</h1>',
+      );
+      expect(pixel(70, 20), at(70));
+      expect(pixel(90, 20), white);
+    });
+
+    testWidgets('a wrapped inline continues the gradient on each line', (
+      tester,
+    ) async {
+      final pixel = await _render(
+        tester,
+        '<p style="$line width:100px">XX <span style="$clipped">XX XXXX</span>'
+        ' X</p>',
+      );
+      // The span is 40px on the first line and 80px on the second.
+      expect(pixel(10, 10), _rgb(0, 0, 0));
+      expect(pixel(70, 10), at(10, width: 120));
+      expect(pixel(90, 10), at(30, width: 120));
+      expect(pixel(10, 30), at(50, width: 120));
+      expect(pixel(70, 30), at(110, width: 120));
+      expect(pixel(10, 50), _rgb(0, 0, 0));
+    });
+
+    testWidgets('a line that ends in the other direction is painted whole', (
+      tester,
+    ) async {
+      // The letter last in the text of the line is not the one at its end.
+      for (final (paragraph, text) in [
+        ('<p style="margin:0;width:150px;', 'XX אבגד XX XX'),
+        ('<p style="margin:0;width:150px;', 'XX אבגד אבגד XX'),
+        ('<p dir="rtl" style="margin:0;width:150px;', 'אב XXXX אב אב'),
+      ]) {
+        Future<_Pixels> render(String css) => _render(
+          tester,
+          '$paragraph$line"><span style="$css">$text</span></p>',
+        );
+        bool inked(Color color) => color.computeLuminance() < 0.5;
+        final plain = await render('color:#000');
+        final columns = [
+          for (var x = 0; x < 150; x++)
+            if (inked(plain(x, 10))) x,
+        ];
+        final pixel = await render(clipped);
+        expect(
+          [
+            for (final x in columns)
+              if (!inked(pixel(x, 10))) x,
+          ],
+          isEmpty,
+          reason: text,
+        );
+      }
+    });
+
+    testWidgets('an inline colour and a padded, bordered inline box', (
+      tester,
+    ) async {
+      final pixel = await _render(
+        tester,
+        '<p style="$line"><span style="background-color:#e00;'
+        'background-clip:text;color:transparent">XX</span> '
+        '<b style="font-weight:400;padding:0 20px;border-left:20px solid #0f0;'
+        '$clipped">XX</b></p>',
+      );
+      expect(pixel(10, 10), _rgb(238, 0, 0));
+      expect(pixel(50, 10), white);
+      expect(pixel(70, 10), _rgb(0, 255, 0));
+      expect(pixel(90, 10), white);
+      // 80px of padding box from x = 80; the text starts at x = 100.
+      expect(pixel(110, 10), at(30, width: 80));
+      expect(pixel(130, 10), at(50, width: 80));
+    });
+
+    testWidgets('text on the lines that an inline box pads into', (
+      tester,
+    ) async {
+      final pixel = await _render(
+        tester,
+        '<p style="$line"><span style="color:rgba(0,0,0,.5)">XX</span><br>'
+        '<b style="font-weight:400;padding:20px 0;$clipped">XX</b><br>'
+        '<span style="color:rgba(0,0,0,.5)">XX</span></p>',
+      );
+      final grey = _rgb(127, 127, 127);
+      expect(pixel(10, 10), grey);
+      expect(pixel(10, 30), at(10, width: 40));
+      expect(pixel(30, 30), at(30, width: 40));
+      expect(pixel(10, 50), grey);
+    });
+
+    testWidgets('a padded inline box does not colour the text of another', (
+      tester,
+    ) async {
+      const red =
+          'background:linear-gradient(#f00,#f00);'
+          '-webkit-background-clip:text;color:transparent';
+      const blue =
+          'background:linear-gradient(#00f,#00f);'
+          '-webkit-background-clip:text;color:transparent';
+      final pixel = await _render(
+        tester,
+        '<p style="$line"><span style="$red">XX</span><br>'
+        '<span style="padding:20px 0;$blue">XX</span><br>'
+        '<span style="$red">XX</span></p>',
+      );
+      expect(pixel(10, 10), _rgb(255, 0, 0));
+      expect(pixel(10, 30), _rgb(0, 0, 255));
+      expect(pixel(10, 50), _rgb(255, 0, 0));
+    });
+
+    testWidgets('a link: underlined through the gradient, and tappable', (
+      tester,
+    ) async {
+      final links = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: HtmlEmailView(
+              html:
+                  '<p style="$line">See <a href="https://example.com/sale" '
+                  'style="$clipped">the sale</a></p>',
+              config: HtmlRenderConfig(
+                links: HtmlLinkCallbacks(onTap: (link) => links.add(link.url)),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(100, 10));
+      expect(links, ['https://example.com/sale']);
+      final underline = await _render(
+        tester,
+        '<p style="$line"><a href="https://example.com/" '
+        'style="$clipped text-decoration-thickness:4px">X X</a></p>',
+      );
+      // Under the space between the letters.
+      final row = [for (var y = 0; y < 24; y++) underline(30, y)];
+      expect(row, contains(at(30, width: 60)));
+    });
+
+    testWidgets("nested text of its own colour covers the background", (
+      tester,
+    ) async {
+      final pixel = await _render(
+        tester,
+        '<h1 style="$line width:200px;$clipped">X'
+        '<span style="color:#0a0">X</span>'
+        '<span style="color:rgba(0,0,0,.5)">X</span>'
+        '<span style="visibility:hidden">X</span>'
+        '<span style="background-image:linear-gradient(#0ff,#0ff);'
+        '-webkit-background-clip:text">X</span></h1>',
+      );
+      expect(pixel(10, 10), at(10));
+      expect(pixel(30, 10), _rgb(0, 170, 0, tolerance: 0));
+      expect(pixel(50, 10), _rgb(96, 0, 32, tolerance: 6));
+      expect(pixel(70, 10), white);
+      expect(pixel(90, 10), _rgb(0, 255, 255));
+    });
+
+    testWidgets('the text of nested blocks and inline boxes', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<div style="$line width:200px;$clipped">'
+        '<p style="margin:0;text-align:right">XX</p>'
+        '<p style="margin:0">X <span style="display:inline-block;'
+        'padding:0 20px">X</span></p>'
+        '<p style="margin:0">X<span style="position:relative;left:20px">X'
+        '</span></p>'
+        '<ol style="margin:0;padding:0 0 0 40px"><li>X</li></ol></div>',
+      );
+      expect(pixel(190, 10), at(190));
+      expect(pixel(10, 30), at(10));
+      expect(pixel(70, 30), at(70));
+      expect(pixel(10, 50), at(10));
+      expect(pixel(50, 50), at(50));
+      expect(pixel(50, 70), at(50));
+    });
+
+    testWidgets('text on a shifted baseline is painted where it is drawn', (
+      tester,
+    ) async {
+      final pixel = await _render(
+        tester,
+        '<p style="margin:0;font-size:40px;line-height:40px;width:200px;'
+        '$clipped">X<span style="vertical-align:text-top;font-size:20px">'
+        'X X X X</span></p>',
+      );
+      final plain = await _render(
+        tester,
+        '<p style="margin:0;font-size:40px;line-height:40px;width:200px">X'
+        '<span style="vertical-align:text-top;font-size:20px">X X X X</span>'
+        '</p>',
+      );
+      for (var y = 0; y < 80; y++) {
+        for (final x in [50, 90, 130]) {
+          expect(
+            pixel(x, y),
+            plain(x, y) == const Color(0xffffffff) ? white : at(x.toDouble()),
+            reason: '($x, $y)',
+          );
+        }
+      }
+    });
+
+    testWidgets('layers with other clips stay on their boxes', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<h1 style="$line width:200px;color:transparent;'
+        'background:linear-gradient(90deg,#f00,#00f),#ff0;'
+        'background-clip:text,border-box">XX</h1>'
+        '<h1 style="$line width:200px;color:transparent;'
+        'background:linear-gradient(#0a0,#0a0) no-repeat 0 0/50% 100%,#e00;'
+        'background-clip:text">XXXXXXX</h1>',
+      );
+      expect(pixel(10, 10), at(10));
+      expect(pixel(150, 10), _rgb(255, 255, 0));
+      expect(pixel(90, 30), _rgb(0, 170, 0));
+      expect(pixel(110, 30), _rgb(238, 0, 0));
+      expect(pixel(150, 30), white);
+    });
+
+    testWidgets('opacity fades the painted text', (tester) async {
+      final pixel = await _render(
+        tester,
+        '<p style="$line width:200px;opacity:.5;'
+        'background:linear-gradient(#f00,#f00);background-clip:text;'
+        'color:transparent">X</p>'
+        '<p style="$line"><span style="opacity:.5;'
+        'background:linear-gradient(#f00,#f00);background-clip:text;'
+        'color:transparent">X</span></p>',
+      );
+      expect(pixel(10, 10), _rgb(255, 127, 127, tolerance: 2));
+      expect(pixel(10, 30), _rgb(255, 127, 127, tolerance: 2));
+    });
+
+    testWidgets('an image fills the text; a blocked one leaves it readable', (
+      tester,
+    ) async {
+      String heading(String url, String color) =>
+          '<h1 style="$line width:200px;background-image:url($url);'
+          'background-clip:text;$color">XX</h1>';
+      // A 1x1 red PNG.
+      const red =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe'
+          'AAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+      await _render(tester, heading(red, 'color:transparent'));
+      await settle(tester);
+      final image = await _render(tester, heading(red, 'color:transparent'));
+      expect(image(10, 10), _rgb(255, 0, 0));
+      expect(image(150, 10), white);
+      const remote = 'https://example.com/texture.png';
+      const filled = 'color:#090;-webkit-text-fill-color:transparent';
+      final blocked = await _render(
+        tester,
+        '${heading(remote, 'color:transparent')}${heading(remote, filled)}'
+        '<div style="background:#111">${heading(remote, 'color:transparent')}'
+        '</div>',
+      );
+      expect(blocked(10, 10), _rgb(0, 0, 0));
+      expect(blocked(10, 30), _rgb(0, 153, 0));
+      expect(blocked(10, 50), white);
+      expect(blocked(150, 10), white);
+    });
+
+    testWidgets('boxes that cannot paint through text take a solid colour', (
+      tester,
+    ) async {
+      // The table layout paints no row gradients; `sup` and `contents` have
+      // no box. The colour is the gradient's most readable one.
+      final pixel = await _render(
+        tester,
+        '<table cellspacing="0" cellpadding="0"><tr style="$clipped">'
+        '<td style="$line">X</td><td style="$line color:transparent">X</td>'
+        '<td style="$line color:#0a0">X</td></tr></table>'
+        '<p style="$line"><span style="display:contents;$clipped">X</span></p>',
+      );
+      expect(pixel(10, 10), _rgb(0, 0, 255));
+      expect(pixel(30, 10), _rgb(0, 0, 255));
+      expect(pixel(50, 10), _rgb(0, 170, 0));
+      expect(pixel(10, 30), _rgb(0, 0, 255));
+      final sup = await _render(
+        tester,
+        '<p style="$line">X<sup style="font-size:20px;$clipped">X</sup></p>',
+      );
+      expect([
+        for (var y = 0; y < 40; y++) sup(30, y),
+      ], contains(_rgb(0, 0, 255)));
+    });
+
+    testWidgets('only text that shows its background takes a layer', (
+      tester,
+    ) async {
+      Future<int> layers(String html) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: HtmlEmailView(
+              html: html,
+              config: const HtmlRenderConfig(
+                selection: HtmlSelectionConfig(enabled: false),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final view = tester.renderObject(find.byType(HtmlEmailView));
+        for (var count = 0; count < 9; count++) {
+          final matcher = paintsExactlyCountTimes(#saveLayer, count);
+          if (matcher.matches(view, <Object?, Object?>{})) return count;
+        }
+        return -1;
+      }
+
+      expect(await layers('<h1 style="$gradient">XX</h1>'), 0);
+      expect(await layers('<h1 style="$clipped color:#000">XX</h1>'), 0);
+      expect(await layers('<h1 style="$clipped">XX</h1>'), greaterThan(0));
     });
   });
 

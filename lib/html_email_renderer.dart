@@ -7,12 +7,7 @@
 /// ```dart
 /// import 'package:html_email_renderer/html_email_renderer.dart';
 ///
-/// HtmlEmailView(
-///   html: '<p>Hello, <strong>reader</strong>.</p>',
-///   config: const HtmlRenderConfig(
-///     overflow: HtmlOverflowStrategy.fitToWidth,
-///   ),
-/// )
+/// HtmlEmailView(html: '<p>Hello, <strong>reader</strong>.</p>')
 /// ```
 library;
 

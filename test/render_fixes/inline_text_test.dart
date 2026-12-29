@@ -1,9 +1,11 @@
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/render_css_table.dart';
 
 import '../support/render_fixes_helpers.dart';
+import '../support/test_fonts.dart';
 import '../support/test_images.dart';
 
 void main() {
@@ -130,6 +132,66 @@ void main() {
     expect(rich, isNotNull);
     expect(tester.getSize(find.byWidget(rich!)).width, greaterThan(40));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('text of its own size shows in a font-size:0 block', (
+    tester,
+  ) async {
+    Future<double> height(String html) async {
+      await tester.pumpWidget(renderFixHost(html, width: 400));
+      return tester.getSize(find.byType(HtmlEmailView)).height;
+    }
+
+    // The name beside the icon of an MJML social row.
+    final plain = await height('<div style="font-size:15px">Plain words</div>');
+    expect(
+      await height(
+        '<div style="font-size:0"><span style="font-size:15px">Plain words'
+        '</span></div>',
+      ),
+      closeTo(plain, 1),
+    );
+    // Text without a size of its own still takes no room.
+    expect(
+      await height(
+        '<div style="font-size:0">Hidden <b>words</b> <span '
+        'style="font-size:inherit">here</span> <span style="font-size:15px"> '
+        '</span></div>',
+      ),
+      0,
+    );
+  });
+
+  testWidgets('text in a font-size:0 block is set like other text', (
+    tester,
+  ) async {
+    // Two lines, each with the line height of the font; the theme of the app
+    // (Material spaces letters by 0.25px) does not reach them.
+    Future<Size> size(String html) async {
+      await tester.pumpWidget(
+        renderFixHost(
+          html,
+          width: 400,
+          config: const HtmlRenderConfig(defaultFontFamily: htmlTestSans),
+        ),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.byType(RichText),
+      );
+      return Size(
+        paragraph.getMaxIntrinsicWidth(double.infinity),
+        tester.getSize(find.byType(HtmlEmailView)).height,
+      );
+    }
+
+    const words = 'Some words<br>and some more words';
+    final plain = await size('<div style="font-size:15px">$words</div>');
+    final own = await size(
+      '<div style="font-size:0"><span style="font-size:15px">$words</span>'
+      '</div>',
+    );
+    expect(own.width, moreOrLessEquals(plain.width));
+    expect(own.height, moreOrLessEquals(plain.height, epsilon: 0.5));
   });
 
   testWidgets('font-size:0 collapses line metrics so an icon button is round', (

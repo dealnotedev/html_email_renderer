@@ -127,7 +127,7 @@ bool _continuesWord(StringBuffer out) {
 bool _textHidden(HtmlStyle style) =>
     style.visibilityHidden == true ||
     style.resolvedFontSize <= 1 ||
-    (style.color?.a ?? 1) == 0;
+    style.hasInvisibleTextColor;
 
 /// Whether the box of [style] and its subtree are invisible: fully
 /// transparent, or a zero-sized box clipping its overflow.

@@ -25,6 +25,7 @@ import '../config/html_color_transform.dart';
 import 'email_color_transform.dart';
 import 'html_style.dart';
 import 'legacy_html_values.dart';
+import 'text_background.dart';
 import 'text_decoration_values.dart';
 import 'user_agent_styles.dart';
 
@@ -594,6 +595,81 @@ class StyleResolver {
 
   final _computedCache = <dom.Element, Map<String, String>>{};
 
+  /// The box a clearfix makes in [element]: its `::before` ([before]) or
+  /// `::after` box when the author's rules generate one that is block-level,
+  /// in the flow, and clears floats or starts a formatting context of its
+  /// own (`display:table`). [clear] is the box's `clear`, null for `none`;
+  /// [root] tells whether margins do not collapse through the box.
+  ///
+  /// Null for any other box: generated content is not rendered. Cheap when
+  /// no rule of the stylesheet clears floats with a generated box.
+  ({String? clear, bool root})? clearingBoxOf(
+    dom.Element element, {
+    required bool before,
+  }) {
+    final sheet = stylesheet.generatedBoxes[before ? 'before' : 'after'];
+    if (sheet == null) return null;
+    return _clearingBoxes.putIfAbsent((element, before), () {
+      if (_matchLimit != null) return null;
+      final CssDecls declarations;
+      try {
+        declarations = sheet.declarationsIn(
+          element,
+          mediaEnvironment,
+          matchContext: _matches,
+          matchesContainer: sheet.hasContainerQueries
+              ? (query) => _matchesContainer(element, query)
+              : null,
+        );
+      } on CssMatchLimitException catch (error) {
+        _matchLimit = error;
+        if (!degradeOnMatchLimit) rethrow;
+        _snapshot?.matchLimit ??= error;
+        return null;
+      }
+      if (declarations.isEmpty) return null;
+      final values = _substitute(declarations, _variablesFor(element));
+      String? keyword(String property) {
+        final value = values[property]?.trim().toLowerCase();
+        return value == null || CssValues.wideKeyword(value) != null
+            ? null
+            : value;
+      }
+
+      switch (keyword('content')) {
+        case null || 'none' || 'normal':
+          return null;
+      }
+      switch (keyword('position')) {
+        case 'absolute' || 'fixed':
+          return null;
+      }
+      switch (keyword('float')) {
+        case null || 'none':
+          break;
+        default:
+          return null;
+      }
+      final clear = switch (keyword('clear')) {
+        null || 'none' => null,
+        final value => value,
+      };
+      return switch (CssValues.displayKeyword(keyword('display') ?? '')) {
+        'block' ||
+        'list-item' => clear == null ? null : (clear: clear, root: false),
+        'table' ||
+        'flow-root' ||
+        'flow-root list-item' ||
+        'flex' ||
+        'grid' ||
+        '-webkit-box' => (clear: clear, root: true),
+        _ => null,
+      };
+    });
+  }
+
+  final _clearingBoxes = <(dom.Element, bool), ({String? clear, bool root})?>{};
+
   /// The author-stylesheet declarations of [element] after `var()`
   /// substitution, without its inline style, cascaded with the user style
   /// sheet's. Used for the synthetic `<a>` of an auto-detected link, which
@@ -737,10 +813,15 @@ class StyleResolver {
   /// an adapted message instead of being transformed again (text only while
   /// it stays readable). A colour inherited from an element whose colour is
   /// the author's dark colour is the author's too.
-  ({bool color, bool background, bool borders}) _authorDark(
+  ({bool color, bool textFill, bool background, bool borders}) _authorDark(
     dom.Element element,
   ) {
-    const none = (color: false, background: false, borders: false);
+    const none = (
+      color: false,
+      textFill: false,
+      background: false,
+      borders: false,
+    );
     final light = _lightResolver;
     if (light == null) return none;
     return _authorDarkStyles[element] ??= () {
@@ -757,6 +838,7 @@ class StyleResolver {
 
       final declaresColor =
           dark.containsKey('color') || original.containsKey('color');
+      const fill = '-webkit-text-fill-color';
       final parent = element.parent;
       return (
         color: declaresColor
@@ -764,6 +846,9 @@ class StyleResolver {
                   dark['text-decoration-color'] !=
                       original['text-decoration-color']
             : parent != null && _authorDark(parent).color,
+        textFill: dark.containsKey(fill) || original.containsKey(fill)
+            ? dark[fill] != original[fill]
+            : parent != null && _authorDark(parent).textFill,
         background: differs(
           (p) => p == 'background-color' || p == 'background-image',
         ),
@@ -777,7 +862,10 @@ class StyleResolver {
   }
 
   final _authorDarkStyles =
-      <dom.Element, ({bool color, bool background, bool borders})>{};
+      <
+        dom.Element,
+        ({bool color, bool textFill, bool background, bool borders})
+      >{};
 
   /// [color] (a colour chosen for the original light presentation, such as
   /// a host link colour) made readable on [element]'s adapted background.
@@ -1124,8 +1212,13 @@ class StyleResolver {
       inherited: inherited,
       direction: _ownDirection(element, tag, inherited),
     );
-    final parentCellAlignment = _parentCellAlignment(element, tag);
     var declarations = computedDeclarationsFor(element);
+    final containerAlignment = _containerAlignment(
+      element,
+      tag,
+      inherited,
+      declarations,
+    );
     final hints = _presentationalStyle(
       element,
       tag,
@@ -1164,7 +1257,7 @@ class StyleResolver {
     // The `dir` and `lang` attributes act at the user-agent level
     // (`[dir=rtl] { direction: rtl }`), so author CSS overrides them.
     var base = inherited
-        .merge(parentCellAlignment)
+        .merge(containerAlignment)
         .merge(_languageAndDirection(element, tag))
         .merge(ua)
         .merge(presentational);
@@ -1292,6 +1385,19 @@ class StyleResolver {
                 'inline-table')) {
       result = result.merge(const HtmlStyle(resets: {'padding'}));
     }
+    // What `background-clip: text` paints through the text is not a surface
+    // behind it: it takes no part in the backdrops below.
+    final textBackground = CssTextBackground.of(result);
+    if (textBackground != null) {
+      result = result.merge(
+        const HtmlStyle(
+          textShowsBackground: true,
+          solidTextColor: Color(0x00000000),
+        ),
+      );
+    }
+    Color? surfaceColor() =>
+        textBackground?.color == null ? result.backgroundColor : null;
     // An opaque background of its own covers the bitmap behind it: a white
     // content panel inside a patterned `<td background>` (Constant Contact)
     // adapts like any other surface instead of staying light in dark mode.
@@ -1306,7 +1412,7 @@ class StyleResolver {
       (_BitmapBackdrop.behindOpacityGroup, _) ||
       (_BitmapBackdrop.visible, true) => _BitmapBackdrop.behindOpacityGroup,
       _ when images.bitmap => _BitmapBackdrop.visible,
-      (_BitmapBackdrop.visible, false) when result.backgroundColor?.a != 1 =>
+      (_BitmapBackdrop.visible, false) when surfaceColor()?.a != 1 =>
         _BitmapBackdrop.visible,
       _ => null,
     };
@@ -1321,13 +1427,18 @@ class StyleResolver {
     if (transform != null && hasImage) {
       // Bitmap contrast is unknown. Preserve source colors across its backdrop.
       final source = _sourceStyleFor(element);
+      final ownsImage =
+          result.backgroundImage != null &&
+          (textBackground == null ||
+              images.bitmap ||
+              images.gradients.isNotEmpty);
       result = result.merge(
         HtmlStyle(
           color: _painted(source.color),
+          textFillColor: _painted(source.textFillColor),
           backgroundColor:
               source.backgroundColor ??
-              (result.backgroundImage == null &&
-                      !(optedOut && inheritedBitmap == null)
+              (!ownsImage && !(optedOut && inheritedBitmap == null)
                   ? null
                   : _sourceResolver._backgrounds[element]),
           backgroundLayers: source.backgroundLayers,
@@ -1337,7 +1448,7 @@ class StyleResolver {
       );
     }
     final authorDark = transform == null || hasImage
-        ? (color: false, background: false, borders: false)
+        ? (color: false, textFill: false, background: false, borders: false)
         : _authorDark(element);
     if (transform != null && !hasImage && !authorDark.background) {
       if (images.gradients.isNotEmpty) {
@@ -1353,7 +1464,7 @@ class StyleResolver {
           ),
         );
       }
-      final surface = result.backgroundColor;
+      final surface = surfaceColor();
       if (surface != null) {
         // Adapted from the author's colour over the original backdrop, so
         // `currentColor` and translucent fills are judged as painted.
@@ -1370,7 +1481,7 @@ class StyleResolver {
       }
     }
     var background = Color.alphaBlend(
-      result.backgroundColor ?? const Color(0x00000000),
+      surfaceColor() ?? const Color(0x00000000),
       parentBackdrop,
     );
     if (_gradientBackdrops && !hasImage) {
@@ -1398,6 +1509,7 @@ class StyleResolver {
         background,
         transform,
         authorColor: authorDark.color,
+        authorTextFill: authorDark.textFill,
         authorBorders: authorDark.borders,
       );
     }
@@ -1418,8 +1530,115 @@ class StyleResolver {
         large: isLarge,
       );
       if (raised != foreground) result = result.merge(HtmlStyle(color: raised));
+      final fill = result.textFillColor;
+      if (fill != null) {
+        result = result.merge(
+          HtmlStyle(
+            textFillColor: floor.apply(
+              fill,
+              background,
+              sourceColor: source?.textFillColor ?? fill,
+              sourceBackground: transform == null
+                  ? background
+                  : _sourceBackdropOf(element),
+              large: isLarge,
+            ),
+          ),
+        );
+      }
     }
-    return result;
+    if (textBackground != null) {
+      return _paintTextBackground(
+        element,
+        result,
+        background,
+        preserved: hasImage,
+        authorColors: authorDark.background,
+      );
+    }
+    // Transparent text of an element whose ancestor's text background is
+    // drawn as one solid colour.
+    final solid = result.solidTextColor;
+    return solid == null || solid.a == 0
+        ? result
+        : CssTextBackground.drawTransparentText(result, solid);
+  }
+
+  /// [style], whose background is clipped to its text, as that background
+  /// is painted over [backdrop] (the opaque colour behind the element).
+  ///
+  /// In an adapted build its colours are adapted like text, not like a
+  /// surface: they are what is read. [preserved] ones sit on a bitmap and
+  /// are kept, and [authorColors], the author's dark ones, only made
+  /// readable. The text takes one solid colour instead where a gradient
+  /// could not be read all along, in high contrast, and on the boxes whose
+  /// background the table layout does not paint through text.
+  HtmlStyle _paintTextBackground(
+    dom.Element element,
+    HtmlStyle style,
+    Color backdrop, {
+    required bool preserved,
+    required bool authorColors,
+  }) {
+    final fontSize = style.fontSize ?? rootFontSize;
+    final bold = (style.fontWeight?.value ?? 400) >= 700;
+    final large = fontSize >= 24 || (bold && fontSize >= 18.66);
+    final transform = preserved ? null : colorTransform;
+    final fromSource = transform != null && !authorColors;
+    final background =
+        (fromSource ? CssTextBackground.of(_sourceStyleFor(element)) : null) ??
+        CssTextBackground.of(style);
+    if (background == null) return style;
+    Color adapt(Color color) => fromSource
+        ? transform.foreground(
+            color,
+            backdrop,
+            sourceBackground: _sourceBackdropOf(element),
+            largeText: large,
+          )
+        : color;
+
+    final floor = contrastFloor;
+    var contrast = 1.0;
+    if (transform != null || floor != null) {
+      final behind = fromSource ? _sourceBackdropOf(element) : backdrop;
+      // Text drawn invisibly on purpose stays so, like any other.
+      if (background.hasImage ||
+          background.colors.any(
+            (color) => HtmlOklabColorTransform.contrast(color, behind) >= 1.2,
+          )) {
+        contrast = switch (transform?.strategy) {
+          null => contrast,
+          HtmlOklabColorTransform(:final largeTextContrast) when large =>
+            largeTextContrast,
+          HtmlOklabColorTransform(:final textContrast) => textContrast,
+          _ => large ? 3.0 : 4.5,
+        };
+        if (floor != null) contrast = math.max(contrast, floor.target(large));
+      }
+    }
+    final paintsThroughText =
+        floor == null &&
+        style.display != CssDisplay.tableRow &&
+        style.display != CssDisplay.tableRowGroup &&
+        style.display != CssDisplay.contents;
+    final painted = !paintsThroughText
+        ? null
+        : transform == null
+        ? style
+        : background.adapted(
+            style,
+            backdrop: backdrop,
+            contrast: contrast,
+            adapt: adapt,
+          );
+    return painted ??
+        background.solid(
+          style,
+          backdrop: backdrop,
+          contrast: contrast,
+          adapt: adapt,
+        );
   }
 
   /// The dark-mode presentation of the image [element] (already resolved)
@@ -1453,8 +1672,9 @@ class StyleResolver {
   /// when it is unknown).
   Color backdropOf(dom.Element element) => _backgrounds[element] ?? canvasColor;
 
-  /// The background images [style] paints: whether a bitmap (a URL image
-  /// the policy lets paint) is among them, and its gradients.
+  /// The background images [style] paints behind its content (not through
+  /// its text): whether a bitmap (a URL image the policy lets paint) is
+  /// among them, and its gradients.
   ({bool bitmap, List<CssGradient> gradients}) _backgroundImagesOf(
     HtmlStyle style, {
     dom.Element? element,
@@ -1477,7 +1697,12 @@ class StyleResolver {
     }
     var bitmap = false;
     final gradients = <CssGradient>[];
-    for (final image in images) {
+    final clips = style.backgroundLayers?.clips ?? const [];
+    for (final (index, image) in images.indexed) {
+      if (clips.isNotEmpty &&
+          clips[index % clips.length] == CssBackgroundBox.text) {
+        continue;
+      }
       switch (image) {
         case CssUrlImage(:final url):
           final probe = paintsElementBackgroundImage;
@@ -1518,6 +1743,7 @@ class StyleResolver {
     Color background,
     EmailColorTransform transform, {
     bool authorColor = false,
+    bool authorTextFill = false,
     bool authorBorders = false,
   }) {
     final source = _sourceStyleFor(element);
@@ -1527,9 +1753,9 @@ class StyleResolver {
     final bold = (result.fontWeight?.value ?? 400) >= 700;
     // WCAG large-scale text: 18pt, or 14pt bold.
     final large = fontSize >= 24 || (bold && fontSize >= 18.66);
-    Color? text(Color? color) {
+    Color? text(Color? color, {bool? author}) {
       if (color == null) return null;
-      if (authorColor &&
+      if ((author ?? authorColor) &&
           transform.foreground(
                 color,
                 background,
@@ -1600,6 +1826,12 @@ class StyleResolver {
     return result.merge(
       HtmlStyle(
         color: color,
+        textFillColor: result.textFillColor == null
+            ? null
+            : text(
+                source.textFillColor ?? result.textFillColor,
+                author: authorTextFill,
+              ),
         textDecorationColor: result.textDecorationColor == null
             ? null
             : text(source.textDecorationColor ?? result.textDecorationColor),
@@ -1836,6 +2068,17 @@ class StyleResolver {
             legacyTextAlign: true,
           ),
         );
+      case 'inherit' || 'unset'
+          when element.localName != 'table' &&
+              _legacyAlignFor(element, inherited) != null:
+        // The parent's alignment with its placement of block children; a
+        // table never takes it.
+        result = result.merge(
+          HtmlStyle(
+            textAlign: _legacyAlignFor(element, inherited),
+            legacyTextAlign: true,
+          ),
+        );
       default:
         final align = result.textAlign;
         final logical = align == TextAlign.start || align == TextAlign.end
@@ -1898,16 +2141,44 @@ class StyleResolver {
 
   (Color?,)? _bodyLink;
 
-  /// A td/th `align` presentation hint applies to an immediate block child's
-  /// box placement and text (e.g. `<td align=center><h3>...</h3>`). Keep box
-  /// placement separate so the child's CSS text-align can override its text
-  /// without moving its box. Keep tables out: TableHandler places them, and
-  /// inheriting this value would incorrectly center a nested data table's cells.
-  HtmlStyle _parentCellAlignment(dom.Element element, String tag) {
-    if (tag == 'table') return HtmlStyle.empty;
+  /// What the legacy alignment of [element]'s container ([inherited]) gives
+  /// it: the placement of its box ([HtmlStyle.blockAlign]) and, in a cell
+  /// with an `align` hint, its text (`<td align=center><h3>...</h3>`). Box
+  /// placement is kept separate so the element's own CSS text-align can
+  /// override its text without moving its box. A table takes the placement
+  /// only: inheriting the cell's hint would incorrectly center a nested data
+  /// table's cells. An absolutely positioned box takes no placement: its
+  /// static position is the start of the line.
+  HtmlStyle _containerAlignment(
+    dom.Element element,
+    String tag,
+    HtmlStyle inherited,
+    Map<String, String> declarations,
+  ) {
+    final align = _legacyAlignFor(element, inherited);
+    if (align == null) return HtmlStyle.empty;
+    final position = declarations['position']?.trim().toLowerCase();
+    final inFlow = position != 'absolute' && position != 'fixed';
+    final alignsText = tag != 'table' && _parentCellAlign(element) != null;
+    return HtmlStyle(
+      textAlign: alignsText ? align : null,
+      legacyTextAlign: alignsText ? true : null,
+      blockAlign: inFlow ? align : null,
+    );
+  }
+
+  /// The legacy alignment [element] takes from its container ([inherited]),
+  /// or null without one.
+  TextAlign? _legacyAlignFor(dom.Element element, HtmlStyle inherited) =>
+      _parentCellAlign(element) ??
+      (inherited.legacyTextAlign == true ? inherited.textAlign : null);
+
+  /// The `align` presentation hint of the td/th [element] is a child of, or
+  /// null without one that applies.
+  TextAlign? _parentCellAlign(dom.Element element) {
     final parent = element.parent;
     final parentTag = (parent?.localName ?? '').toLowerCase();
-    if (parentTag != 'td' && parentTag != 'th') return HtmlStyle.empty;
+    if (parentTag != 'td' && parentTag != 'th') return null;
     // Author CSS on the cell already participates in normal inheritance.
     // Reapplying its lower-priority HTML hint to the child would override it.
     if (sheetDeclarationsFor(parent!).values.containsKey('text-align') ||
@@ -1918,10 +2189,10 @@ class StyleResolver {
                 ))
             .values
             .containsKey('text-align')) {
-      return HtmlStyle.empty;
+      return null;
     }
     final align = (parent.attributes['align'] ?? '').toLowerCase();
-    final value = switch (align) {
+    return switch (align) {
       'left' => TextAlign.left,
       'right' => TextAlign.right,
       'center' => TextAlign.center,
@@ -1929,12 +2200,23 @@ class StyleResolver {
       'justify' => TextAlign.justify,
       _ => null,
     };
-    return value == null
-        ? HtmlStyle.empty
-        : HtmlStyle(textAlign: value, blockAlign: value, legacyTextAlign: true);
   }
 
   // --- Presentational HTML attributes ---
+
+  /// Elements whose `align` also places their block children (Chrome maps it
+  /// to `text-align: -webkit-center` and friends); on the others it is a
+  /// plain `text-align`.
+  static const _blockAlignTags = {
+    'div',
+    'p',
+    'td',
+    'th',
+    'tr',
+    'thead',
+    'tbody',
+    'tfoot',
+  };
 
   /// Elements whose `bgcolor` maps to `background-color`.
   static const _bgcolorTags = {
@@ -2180,7 +2462,9 @@ class StyleResolver {
       fontFamilies: fontFamilies,
       fontSize: fontSize,
       textAlign: textAlign,
-      legacyTextAlign: textAlign != null ? true : null,
+      legacyTextAlign: textAlign != null && _blockAlignTags.contains(tag)
+          ? true
+          : null,
       cellTextAlign: cellTextAlign,
       verticalAlign: verticalAlign,
       float: float,

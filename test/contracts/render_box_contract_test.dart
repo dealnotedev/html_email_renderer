@@ -10,6 +10,7 @@ const _intrinsicHosts = <String>{
   'RenderCssTableWithCaptions',
   'RenderCssTable',
   'RenderCssFlexBox',
+  'RenderCssGridBox',
   'RenderCssListItem',
   'RenderCssListMarkerSymbol',
 };

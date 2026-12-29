@@ -33,6 +33,7 @@ final class PlainTextParsedEmail extends ParsedEmail {
   /// The quote blocks (with their attributions), the ranges from a reply
   /// or forward separator to the end of its scope, and the signatures, in
   /// document order (an outer section before the sections nested in it).
+  /// The ambiguous ones are quotes until `settleSectionKinds` decides.
   final List<HtmlDetectedSection> sections;
 }
 
@@ -417,6 +418,7 @@ final class _DocumentBuilder {
       startOffset: startIndex,
       endContainer: parent,
       endOffset: endIndex + 1,
+      isAmbiguous: section.isAmbiguous,
     );
   }
 

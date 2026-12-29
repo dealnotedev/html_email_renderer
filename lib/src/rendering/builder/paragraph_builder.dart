@@ -1,13 +1,17 @@
 import 'package:flutter/widgets.dart';
 
 import '../../accessibility/paragraph_semantics.dart';
+import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../config/html_render_config.dart' show HtmlOverflowStrategy;
 import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import '../../css/css_length.dart';
+import '../layout/block_overflow_scroll.dart';
 import '../layout/inline_box_fragments.dart';
 import '../layout/inline_text_indent.dart';
+import '../layout/inline_text_scale.dart';
 import '../layout/inline_vertical_align.dart';
+import '../link_detector.dart' show stripInvisibleBreaks;
 import '../link_gestures.dart';
 import '../layout/paragraph_min_width.dart';
 import '../layout/final_line_break_trim.dart';
@@ -74,8 +78,108 @@ class ParagraphAssembler {
     return paragraph;
   }
 
+  /// Whether the paragraph built last may hold a line that cannot be broken
+  /// and does not fit a phone ([_mayBeWide]).
+  bool _wide = false;
+
+  /// [paragraph], the one [build] returned last, scrolling on its own when
+  /// a line of it does not fit (`HtmlOverflowStrategy.adaptive`): a `<pre>`
+  /// or `nowrap` line, a `nowrap` run, a large word. Unchanged when all its
+  /// lines are sure to fit.
+  Widget scrollable(Widget paragraph) => scroller?.call(paragraph) ?? paragraph;
+
+  /// What [scrollable] puts around the paragraph [build] returned last (or
+  /// a run of its lines beside floats); null when all its lines are sure to
+  /// fit.
+  Widget Function(Widget lines)? get scroller {
+    if (!_wide) return null;
+    final message = session.messageEpoch;
+    final preformatted = _preformatted;
+    final textDirection = containerStyle.textDirection;
+    return (lines) => HtmlBlockScroller.adaptive(
+      message: message,
+      kind: preformatted
+          ? HtmlWideContentKind.preformatted
+          : HtmlWideContentKind.block,
+      yields: preformatted,
+      textDirection: textDirection,
+      child: lines,
+    );
+  }
+
+  bool get _preformatted => containerStyle.whiteSpace == CssWhiteSpace.pre;
+
+  /// Whether a line of [span] may be wider than [_narrowestLine]: a run
+  /// without a break opportunity, or with [wraps] false a whole line. An
+  /// estimate from the number of characters and their font size, on the
+  /// high side: a scroller around a paragraph that fits changes nothing.
+  static bool _mayBeWide(
+    InlineSpan span,
+    double fontSize,
+    TextScaler scaler, {
+    required bool wraps,
+  }) {
+    final run = StringBuffer();
+    var width = 0.0;
+    // Long tokens such as URLs break in a paragraph that wraps.
+    bool endsWide() {
+      final wide =
+          width > _narrowestLine &&
+          !(wraps && isBreakableToken(run.toString()));
+      width = 0;
+      run.clear();
+      return wide;
+    }
+
+    bool add(String text, double fontSize) {
+      final advance = scaler.scale(fontSize) * _wideAdvance;
+      for (var i = 0; i < text.length; i++) {
+        final unit = text.codeUnitAt(i);
+        final breaks = switch (unit) {
+          0x0a => true,
+          0x20 || 0x09 || 0x2d || 0x200b => wraps,
+          // Ideographs break anywhere.
+          _ => wraps && unit >= 0x2e80,
+        };
+        if (breaks) {
+          if (endsWide()) return true;
+        } else {
+          width += advance;
+          if (wraps) run.writeCharCode(unit);
+        }
+      }
+      return false;
+    }
+
+    bool visit(InlineSpan span, double fontSize) {
+      if (span is TextFragmentSpan) {
+        if (wraps && endsWide()) return true;
+        width += span.label.length * scaler.scale(fontSize) * _wideAdvance;
+        return wraps && endsWide();
+      }
+      if (span is! TextSpan) {
+        // Boxes in a line that does not wrap (a row of inline-block links)
+        // add up, whatever their widths.
+        return !wraps || endsWide() || isTextFragmentBox(span);
+      }
+      // Text that breaks anywhere is never too wide.
+      if (span is WrappingTextSpan && span.wrapping != null) return endsWide();
+      final size = span.style?.fontSize ?? fontSize;
+      if (span.text case final text? when add(text, size)) return true;
+      return span.children?.any((child) => visit(child, size)) ?? false;
+    }
+
+    return visit(span, fontSize) || endsWide();
+  }
+
+  /// The narrowest line worth a scroller, and the advance [_mayBeWide]
+  /// takes for a character, in em.
+  static const double _narrowestLine = 160;
+  static const double _wideAdvance = 0.65;
+
   Widget? _build(List<InlineResult> buffer) {
     final preserveWs = preserveWhitespace;
+    _wide = false;
     // Generic inline elements are represented by nested TextSpans. An empty
     // formatting node such as `<em></em>` therefore still reaches this
     // buffer even though it has no text or replaced content. If it precedes
@@ -114,6 +218,16 @@ class ParagraphAssembler {
     if (trimmed.isEmpty) return null;
     var spans = [for (final r in trimmed) r.span];
     final hasInlineWidget = spans.any(hasInlineWidgetWithHeight);
+    // Text with a size of its own in a `font-size:0` block (the name beside
+    // a social icon) has the line height and letter spacing of its own
+    // style, not those of the collapsed line or of the app's theme.
+    final showsText =
+        containerStyle.resolvedFontSize <= 0 &&
+        !hasInlineWidget &&
+        spans.any((span) => _showsText(span, 0));
+    final textStyle = showsText
+        ? const TextStyle(inherit: false, fontSize: 1)
+        : baseStyle;
     // CSS splits a line height's leading evenly above and below the text
     // of every line, also of a line holding an inline box (an image, an
     // inline-block), whose strut keeps that half-leading below the
@@ -136,7 +250,7 @@ class ParagraphAssembler {
       spans = _withTextAfterBoxes(spans);
     }
     final uniformText = spans.every(
-      (span) => hasUniformTextMetrics(span, baseStyle, baseStyle),
+      (span) => hasUniformTextMetrics(span, textStyle, textStyle),
     );
     // Drop collapsible whitespace at the very start/end of the line, the way
     // CSS strips it at a block's edges. Without this a source-indented run
@@ -159,26 +273,36 @@ class ParagraphAssembler {
     final indent = _firstLine ? containerStyle.textIndent : null;
     _firstLine = false;
     var indentFirstLine = false;
-    if (indent != null && !indent.isZero) {
+    final indented = indent != null && !indent.isZero;
+    if (indented) {
       final positive = indent.length.value > 0;
       if (positive && !indent.hanging) {
-        InlineSpan spacer() =>
-            InlineSpacerSpan(child: TextIndentSpacer(length: indent.length));
+        InlineSpan spacer() => InlineSpacerSpan(
+          child: SelfScaledInlineBox(
+            child: TextIndentSpacer(length: indent.length),
+          ),
+        );
         if (indent.eachLine) indentAfterLineFeeds(spans, spacer);
         spans.insert(0, spacer());
       } else if (positive || !indent.hanging) {
-        // The moved lines start with a span whose letter spacing
-        // TextIndent sets to the distance.
-        final direction = containerStyle.textDirection ?? TextDirection.ltr;
-        InlineSpan shift() => TextIndentShiftSpan(direction);
-        if (indent.eachLine) indentAfterLineFeeds(spans, shift);
-        spans.insert(0, shift());
+        // The moved lines start before the paragraph's start edge.
+        InlineSpan overhang() =>
+            TextIndentOverhangSpan(indent.length, hanging: indent.hanging);
+        if (indent.eachLine) indentAfterLineFeeds(spans, overhang);
+        spans.insert(0, overhang());
         indentFirstLine = true;
       }
     }
     // Preserved tabs advance to the next tab stop (TabStops); Flutter
     // would draw each as one space.
     final tabs = preserveWs && plain.contains('\t');
+    if (tabs && !_startsAtLeftEdge) {
+      // The text engine aligns a line without a part of the letter spacing
+      // of its first character, which would put the text after a tab that
+      // starts the line outside the paragraph: another character does.
+      indentAfterLineFeeds(spans, () => plainJoiner);
+      spans.insert(0, plainJoiner);
+    }
     // Flutter can reuse the preceding line's metrics for an empty last
     // line, doubling the height of a tall inline image. Lay out the blank
     // lines independently. The first break terminates the content line.
@@ -195,6 +319,20 @@ class ParagraphAssembler {
     final wrapping = containerStyle.preventsWrapping
         ? null
         : ParagraphWrap(source);
+    // Text the author cuts off is not brought back, and a line of no-break
+    // spaces (which keeps other clients from narrowing a newsletter) shows
+    // nothing.
+    _wide =
+        session.adaptiveOverflow &&
+        containerStyle.overflowHidden != true &&
+        lineClamp == null &&
+        stripInvisibleBreaks(plain).trim().isNotEmpty &&
+        _mayBeWide(
+          source,
+          containerStyle.resolvedFontSize,
+          session.textScaler,
+          wraps: !containerStyle.preventsWrapping,
+        );
     Widget paragraph = Text.rich(
       wrapping?.text ?? source,
       textWidthBasis: textWidthBasis,
@@ -220,7 +358,7 @@ class ParagraphAssembler {
           ? null
           : strutFor(containerStyle, distribution),
       textHeightBehavior: TextHeightBehavior(leadingDistribution: distribution),
-      style: baseStyle,
+      style: textStyle,
     );
     paragraph = HtmlParagraphSemantics.wrap(
       wrapping?.text ?? source,
@@ -260,7 +398,7 @@ class ParagraphAssembler {
     if (tabs) {
       paragraph = TabStops(
         tabSize: containerStyle.tabSize,
-        style: baseStyle,
+        style: textStyle,
         child: paragraph,
       );
     }
@@ -270,7 +408,9 @@ class ParagraphAssembler {
                 containerStyle.lineHeight == 0)) ||
         // `font-size:0` text (a hidden preheader) has no height in Chrome;
         // inline images still size the line of a `font-size:0` button.
-        (containerStyle.resolvedFontSize <= 0 && !hasInlineWidget);
+        (containerStyle.resolvedFontSize <= 0 &&
+            !hasInlineWidget &&
+            !showsText);
     // `<wbr>` (U+200B) is a break opportunity, not text: browsers copy
     // nothing for it, so keep it out of the clipboard as well.
     if (wrapping?.hasVisualBreaks == true || _copiesSoftBreak(source)) {
@@ -290,12 +430,18 @@ class ParagraphAssembler {
     // With one line (`-webkit-line-clamp:1`) the text engine reports the
     // whole line as the min-content width; the clamp does not change it.
     final clampedToOneLine = lineClamp == 1 && !ellipsized;
+    // The first word of an indented line counts with its indentation (with
+    // tab stops, TabStops measures the paragraph).
+    final countsIndent = indented && !tabs;
     if (containerStyle.preventsWrapping ||
         minContentBreaks.isNotEmpty ||
-        clampedToOneLine) {
+        clampedToOneLine ||
+        countsIndent) {
       paragraph = ParagraphMinWidth(
         breaks: minContentBreaks,
         wraps: !containerStyle.preventsWrapping,
+        indent: countsIndent ? indent : null,
+        preformatted: _preformatted,
         child: paragraph,
       );
     }
@@ -304,7 +450,7 @@ class ParagraphAssembler {
         paragraph,
         breakCount - 1,
         containerStyle,
-        baseStyle,
+        textStyle,
       );
     }
     // A paragraph of text with nowrap runs kept as boxes of text reads as
@@ -325,6 +471,26 @@ class ParagraphAssembler {
     return zeroWhitespaceLine
         ? SizedBox(height: 0, child: paragraph)
         : paragraph;
+  }
+
+  /// Whether a run of [span] has a font size of its own above zero.
+  static bool _showsText(InlineSpan span, double inherited) {
+    if (span is! TextSpan) return false;
+    final size = span.style?.fontSize ?? inherited;
+    return size > 0 && (span.text?.trim().isNotEmpty ?? false) ||
+        (span.children?.any((child) => _showsText(child, size)) ?? false);
+  }
+
+  /// Whether the lines of the block's text start at its left edge whatever
+  /// their width.
+  bool get _startsAtLeftEdge {
+    final rtl = containerStyle.textDirection == TextDirection.rtl;
+    return switch (containerStyle.effectiveTextAlign ?? TextAlign.start) {
+      TextAlign.left => true,
+      TextAlign.start || TextAlign.justify => !rtl,
+      TextAlign.end => rtl,
+      TextAlign.right || TextAlign.center => false,
+    };
   }
 
   /// Whether [span] holds an inline widget with a height of its own other
@@ -465,7 +631,7 @@ class ParagraphAssembler {
     span.visitChildren((child) {
       if (child is WidgetSpan) {
         Widget? widget = child.child;
-        for (var depth = 0; widget != null && depth < 4; depth++) {
+        for (var depth = 0; widget != null && depth < 5; depth++) {
           if (widget is CssInlineBlockBaseline) {
             found = widget.lineAlign != null;
             break;
