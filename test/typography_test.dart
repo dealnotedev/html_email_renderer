@@ -11,7 +11,13 @@ Future<void> _pump(WidgetTester tester, String html, {double width = 600}) =>
           alignment: Alignment.topLeft,
           child: SizedBox(
             width: width,
-            child: HtmlEmailView(html: html),
+            child: HtmlEmailView(
+              html: html,
+              // Words wider than these narrow views break there.
+              config: const HtmlRenderConfig(
+                overflow: HtmlOverflowStrategy.clip,
+              ),
+            ),
           ),
         ),
       ),

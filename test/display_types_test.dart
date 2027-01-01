@@ -31,6 +31,8 @@ Future<void> _pump(WidgetTester tester, String html) async {
                 html:
                     '<div style="font-size:16px;line-height:20px">$html</div>',
                 config: HtmlRenderConfig(
+                  // Rows wider than the view keep their size.
+                  overflow: HtmlOverflowStrategy.clip,
                   selection: HtmlSelectionConfig(enabled: false),
                   links: HtmlLinkCallbacks(onTap: (_) {}),
                 ),

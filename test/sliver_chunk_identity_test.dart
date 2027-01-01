@@ -258,7 +258,12 @@ void main() {
   testWidgets('a custom-handler element is built as its own chunk', (
     tester,
   ) async {
-    const config = HtmlRenderConfig(handlers: [_CardHandler()]);
+    // Nothing tells how wide the card of a host is: fitToWidth lays out the
+    // whole message to find out.
+    const config = HtmlRenderConfig(
+      overflow: HtmlOverflowStrategy.clip,
+      handlers: [_CardHandler()],
+    );
     const html =
         '<p>Before the card</p><x-card></x-card><p>After the card</p>'
         '<p>End</p>';

@@ -647,6 +647,7 @@ void main() {
         '<td>gemini-3.1-flash-image</td>'
         '</tr></tbody></table>',
         width: 300,
+        config: const HtmlRenderConfig(overflow: HtmlOverflowStrategy.clip),
       ),
     );
     expect(tester.takeException(), isNull);

@@ -20,13 +20,10 @@
 /// when needed).
 ///
 /// Messages with floats or positioned boxes, a selector budget that ran
-/// out, an overflow strategy other than adaptive or clip, fallback gutters,
-/// negative margins, or a body that is not a frame or scrolls as a whole
-/// (a fixed width that does not fit) are one chunk built by
+/// out, an overflow strategy that scales or scrolls them, fallback gutters,
+/// negative margins, or a body that is not a frame are one chunk built by
 /// `TreeWalk.buildRoot`.
 library;
-
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show internal, visibleForTesting;
 import 'package:flutter/gestures.dart';
@@ -55,13 +52,18 @@ import 'inline_flow.dart' show joinMixedInlineBlocks;
 import 'margin_collapse.dart';
 import 'paragraph_builder.dart' show ParagraphAssembler;
 import 'predicates.dart';
+import 'width_estimate.dart';
 
-/// Whether a message laid out under [overflow] can be split into chunks: the
-/// other strategies measure or scroll it as a whole. Internal.
+/// Whether a message may be split into chunks under [overflow]: the other
+/// overflow strategies measure or scroll it as a whole. Under
+/// [HtmlOverflowStrategy.fitToWidth] the plan still has to find that the
+/// message fits. Internal.
 @internal
-bool htmlSplitsUnder(HtmlOverflowStrategy overflow) =>
-    overflow == HtmlOverflowStrategy.adaptive ||
-    overflow == HtmlOverflowStrategy.clip;
+bool htmlSplitsUnder(HtmlOverflowStrategy overflow) => switch (overflow) {
+  HtmlOverflowStrategy.clip || HtmlOverflowStrategy.fitToWidth => true,
+  HtmlOverflowStrategy.horizontalScroll ||
+  HtmlOverflowStrategy.scrollableBlocks => false,
+};
 
 /// A frame of a [HtmlRootChunkPlan]: the body or an expanded block
 /// container. Internal.
@@ -168,7 +170,7 @@ final class HtmlChunkLeaf {
 /// The chunks of one message in one build session. Internal.
 @internal
 final class HtmlRootChunkPlan {
-  HtmlRootChunkPlan._(this.leaves, this.body, this.reason);
+  HtmlRootChunkPlan._(this.leaves, this.body, this.reason, {this.neededWidth});
 
   /// A plan that builds the whole message as one chunk.
   HtmlRootChunkPlan.single(HtmlSingleChunkReason reason)
@@ -182,6 +184,10 @@ final class HtmlRootChunkPlan {
 
   /// Why the message is one chunk; null when it is split.
   final HtmlSingleChunkReason? reason;
+
+  /// The width the message needs, at most, when that decided that it is split
+  /// ([HtmlOverflowStrategy.fitToWidth]).
+  final double? neededWidth;
 
   /// Whether the message is split.
   bool get chunked => reason == null;
@@ -263,11 +269,16 @@ final class HtmlRootChunkPlan {
     if (planner.hasNegativeMargin(body, style)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.negativeMargin);
     }
-    if (planner.scrollsWhole(style, null)) {
-      return HtmlRootChunkPlan.single(HtmlSingleChunkReason.overflow);
-    }
     if (!planner.isFrame(body, style, isBody: true)) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.notAFrame);
+    }
+    // A message that may not fit is scaled as a whole.
+    double? needed;
+    if (config.overflow == HtmlOverflowStrategy.fitToWidth) {
+      needed = HtmlWidthEstimate(session).of(body, style);
+      if (!session.fitsWidth(needed)) {
+        return HtmlRootChunkPlan.single(HtmlSingleChunkReason.overflow);
+      }
     }
     final frame = HtmlChunkFrame._(
       body,
@@ -286,7 +297,7 @@ final class HtmlRootChunkPlan {
     if (leaves.length < 2) {
       return HtmlRootChunkPlan.single(HtmlSingleChunkReason.tooSmall);
     }
-    return HtmlRootChunkPlan._(leaves, frame, null);
+    return HtmlRootChunkPlan._(leaves, frame, null, neededWidth: needed);
   }
 }
 
@@ -347,48 +358,6 @@ class _Planner {
       }
     }
     return false;
-  }
-
-  /// Whether a box with [style] inside [parent] has a fixed width that does
-  /// not fit the view and therefore scrolls as a whole
-  /// (`HtmlOverflowStrategy.adaptive`): it cannot be cut.
-  bool scrollsWhole(HtmlStyle style, HtmlChunkFrame? parent) {
-    if (!session.adaptiveOverflow) return false;
-    final rootFontSize = session.rootStyle.resolvedFontSize;
-    double? px(CssLength? length) =>
-        resolveAbsoluteLength(length, style.resolvedFontSize, rootFontSize);
-    final width = px(style.width);
-    if (width == null || width <= 0) return false;
-    if (style.maxWidth case final max? when !max.isAuto) {
-      final cap = px(max);
-      // A share of its container always fits.
-      if (cap == null || cap < width) return false;
-    }
-    double insets(HtmlStyle style, {bool inner = true}) {
-      double horizontal(CssEdges? edges) => math.max(
-        0,
-        edges
-                ?.resolve(
-                  fontSize: style.resolvedFontSize,
-                  rootFontSize: rootFontSize,
-                )
-                .horizontal ??
-            0,
-      );
-      return horizontal(style.margin) +
-          (inner
-              ? horizontal(style.padding) + borderExtent(style.borders, true)
-              : 0);
-    }
-
-    final contentBox = style.boxSizing != CssBoxSizing.borderBox;
-    var needed =
-        math.max(width, px(style.minWidth) ?? 0) +
-        insets(style, inner: contentBox);
-    for (final frame in parent?.path ?? const <HtmlChunkFrame>[]) {
-      needed += insets(frame.style);
-    }
-    return !session.fitsWidth(needed - 0.01);
   }
 
   /// Whether [element] (computed [style]) is a frame: a block container in
@@ -558,8 +527,7 @@ class _Planner {
       final style = item.style!;
       if (frame.depth + 1 >= HtmlRootChunkPlan.maxFrameDepth ||
           frame.depth + 2 >= session.config.maxBoxNesting ||
-          !isFrame(element, style) ||
-          scrollsWhole(style, frame)) {
+          !isFrame(element, style)) {
         continue;
       }
       final significant = element.nodes.where(_significant).length;
@@ -820,7 +788,7 @@ class HtmlRootChunkBuilder {
       final paragraph = paragraphs.build(buffer);
       if (paragraph != null) {
         placeContent();
-        out.add(paragraphs.scrollable(paragraph));
+        out.add(paragraph);
       }
       buffer.clear();
     }

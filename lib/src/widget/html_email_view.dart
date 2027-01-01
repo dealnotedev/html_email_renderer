@@ -28,7 +28,6 @@ import '../rendering/layout/block_overflow_scroll.dart'
     show htmlBlockScrollersUpgrading;
 import '../rendering/layout/inline_selection.dart';
 import '../rendering/layout/layout_nesting.dart';
-import '../rendering/layout/wide_content.dart';
 import 'controller/capture.dart';
 import 'controller/find_document.dart';
 import 'controller/content_size.dart';
@@ -366,14 +365,6 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     } catch (error, stack) {
       _report(error, stack);
     }
-  }
-
-  /// What does not fit in the message as laid out now.
-  List<HtmlWideContent> _wideContent() {
-    final root = findRoot;
-    return root == null || !htmlLaysOutAtViewWidth(widget.config.overflow)
-        ? const []
-        : htmlWideContentOf(root);
   }
 
   void _laidOut(Size size, double width, Duration elapsed) {
@@ -760,7 +751,6 @@ class _HtmlEmailViewState extends State<HtmlEmailView>
     if (widget.config.onRenderReport != null) {
       _reports ??= RenderReportRecorder(
         _deliverReport,
-        wideContent: _wideContent,
         images: () => _images.recorder.report,
       );
     } else if (_reports != null) {

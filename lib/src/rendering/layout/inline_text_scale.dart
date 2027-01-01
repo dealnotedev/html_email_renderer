@@ -2,7 +2,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../link_gestures.dart' show HtmlLinkBox;
-import 'fitting_width.dart';
 
 /// An inline box of a paragraph (the child of a [WidgetSpan]) whose content
 /// applies the system text scale itself: an inline-block, a superscript, a
@@ -48,8 +47,7 @@ class SelfScaledInlineBox extends SingleChildRenderObjectWidget {
 }
 
 /// The render object of [SelfScaledInlineBox].
-class RenderSelfScaledInlineBox extends RenderProxyBox
-    implements HtmlFittingWidth {
+class RenderSelfScaledInlineBox extends RenderProxyBox {
   /// The scale the paragraph draws this box at, in the last layout.
   double _scale = 1;
 
@@ -138,14 +136,6 @@ class RenderSelfScaledInlineBox extends RenderProxyBox
   double computeMaxIntrinsicWidth(double height) {
     final scale = pictureScaleOf(this);
     return super.computeMaxIntrinsicWidth(height * scale) / scale;
-  }
-
-  @override
-  double fittingWidth(double available) {
-    final child = this.child;
-    if (child == null) return 0;
-    final scale = pictureScaleOf(this);
-    return htmlFittingWidth(child, available * scale) / scale;
   }
 
   @override

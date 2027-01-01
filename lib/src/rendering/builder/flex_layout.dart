@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
 
+import '../../config/html_render_config.dart' show HtmlOverflowStrategy;
 import '../../css/css_flex_values.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
@@ -151,6 +152,7 @@ class FlexLayout {
   CssFlexSpec _specOf(HtmlStyle style, {required bool shrinkWrap}) {
     final flexbox = style.flexbox ?? const CssFlexbox();
     final rootFontSize = session.rootStyle.resolvedFontSize;
+    final givesWay = session.config.overflow == HtmlOverflowStrategy.fitToWidth;
     if (flexbox.container == CssFlexContainer.webkitBox) {
       final column = flexbox.boxOrient == CssFlexDirection.column;
       final reverse = flexbox.boxReverse ?? false;
@@ -168,11 +170,11 @@ class FlexLayout {
         rootFontSize: rootFontSize,
         textDirection: style.textDirection,
         shrinkWrap: shrinkWrap,
+        givesWay: givesWay,
         // `-webkit-line-clamp` works in a vertical box only.
         lineClamp: column && (flexbox.lineClamp ?? 0) > 0
             ? flexbox.lineClamp
             : null,
-        adaptive: session.adaptiveOverflow,
       );
     }
     final column = style.flexDirection == Axis.vertical;
@@ -197,8 +199,8 @@ class FlexLayout {
       fontSize: style.resolvedFontSize,
       rootFontSize: rootFontSize,
       textDirection: style.textDirection,
-      adaptive: session.adaptiveOverflow,
       shrinkWrap: shrinkWrap,
+      givesWay: givesWay,
     );
   }
 

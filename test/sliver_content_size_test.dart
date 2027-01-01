@@ -138,7 +138,16 @@ void main() {
       HtmlOverflowStrategy.clip,
     );
     expect(reports.last.singleChunkReason, HtmlSingleChunkReason.floats);
-    await show('<p>Message</p><p>Footer</p>', HtmlOverflowStrategy.fitToWidth);
+    await show(
+      '<p>Message</p><p>Footer</p>',
+      HtmlOverflowStrategy.scrollableBlocks,
+    );
+    expect(reports.last.singleChunkReason, HtmlSingleChunkReason.overflow);
+    // A message that may not fit is scaled as a whole.
+    await show(
+      '<p>Message</p><table width="2000"><tr><td>Wide</td></tr></table>',
+      HtmlOverflowStrategy.fitToWidth,
+    );
     expect(reports.last.singleChunkReason, HtmlSingleChunkReason.overflow);
   });
 }

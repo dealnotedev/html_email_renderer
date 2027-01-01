@@ -80,6 +80,8 @@ void main() {
                 child: HtmlEmailView(
                   html: html,
                   config: HtmlRenderConfig(
+                    // Fitting the message to the view measures it.
+                    overflow: HtmlOverflowStrategy.clip,
                     selection: HtmlSelectionConfig(enabled: false),
                     handlers: [_Handler(calls, key)],
                   ),

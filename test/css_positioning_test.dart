@@ -35,6 +35,8 @@ Future<void> _pump(
                 html:
                     '<div style="font-size:16px;line-height:20px">$html</div>',
                 config: HtmlRenderConfig(
+                  // Boxes moved out of the view stay in place.
+                  overflow: HtmlOverflowStrategy.clip,
                   selection: HtmlSelectionConfig(enabled: false),
                   pauseOffscreenImageAnimations: false,
                   links: onTap == null

@@ -158,6 +158,8 @@ class HtmlDocumentSession {
   bool get widthDependent =>
       tree.readsAvailableWidth ||
       resolver.usesViewportWidth ||
+      // The scroll view hides the width from what it lays out.
+      tree.session.config.overflow == HtmlOverflowStrategy.horizontalScroll ||
       _colorsReadWidth ||
       parsed.stylesheet.hasContainerQueries ||
       userStyles.sheet.hasContainerQueries;
@@ -817,6 +819,7 @@ class HtmlDocumentEngine {
         child: FitToWidth(
           declaredWidthHint: tree.maxDeclaredFixedWidth,
           minScale: config.fitToWidthMinScale,
+          fitsFrom: tree.widthThatFits(session.parsed.root),
           onLayout: onFitLayout,
           textScaleFactor: config.accessibility.textScaleLimitsFitToWidth
               ? ((_inputs!.textScaler?.scale(config.baseFontSize) ??
@@ -837,7 +840,6 @@ class HtmlDocumentEngine {
           child: root,
         ),
       ),
-      HtmlOverflowStrategy.adaptive ||
       HtmlOverflowStrategy.clip ||
       HtmlOverflowStrategy.scrollableBlocks => HtmlInkOverflowClip(child: root),
     };

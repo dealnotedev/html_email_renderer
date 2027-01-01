@@ -25,7 +25,13 @@ Future<void> _pump(
           alignment: Alignment.topLeft,
           child: SizedBox(
             width: width,
-            child: HtmlEmailView(html: html),
+            child: HtmlEmailView(
+              html: html,
+              // Boxes wider than the view keep their size.
+              config: const HtmlRenderConfig(
+                overflow: HtmlOverflowStrategy.clip,
+              ),
+            ),
           ),
         ),
       ),

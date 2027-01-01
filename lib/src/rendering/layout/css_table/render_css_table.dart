@@ -4,14 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../../analysis/html_render_report.dart' show HtmlWideContentKind;
-import '../../../widget/html_ink_overflow.dart';
 import '../dry_baseline.dart';
-import '../fitting_width.dart';
+import '../intrinsic_sizing.dart' show CssMinContentBox, cssImageWidthIn;
 import '../positioned_box.dart'
     show cssHitPositionedOutside, cssPaintLayerOf, cssPaintOrder;
 import '../vertical_align_box.dart';
-import '../wide_content.dart' show HtmlWideContentSource;
 import 'collapsed_borders.dart';
 import 'column_widths.dart';
 import 'row_heights.dart';
@@ -97,11 +94,6 @@ class CssTableCellParentData extends ContainerBoxParentData<RenderBox> {
   /// overflows. See [CssTableCellWidth.softMinContent].
   double? softMinWidth;
 
-  /// The part of [softMinWidth] a table under `HtmlOverflowStrategy.adaptive`
-  /// keeps when it narrows its columns itself: its larger images stay
-  /// recognizable.
-  double? leastImageWidth;
-
   /// The cell's `max-width` in px (border-box), capping its min-content and
   /// max-content widths (the `text-overflow:ellipsis` cell idiom).
   double? maxWidth;
@@ -158,7 +150,6 @@ class CssTableCell extends ParentDataWidget<CssTableCellParentData> {
     this.percentWidth,
     this.minWidth,
     this.softMinWidth,
-    this.leastImageWidth,
     this.maxWidth,
     this.fillsColumn = false,
     this.fixedIsMinimum = false,
@@ -193,9 +184,6 @@ class CssTableCell extends ParentDataWidget<CssTableCellParentData> {
   /// See [CssTableCellParentData.softMinWidth].
   final double? softMinWidth;
 
-  /// See [CssTableCellParentData.leastImageWidth].
-  final double? leastImageWidth;
-
   /// See [CssTableCellParentData.maxWidth].
   final double? maxWidth;
 
@@ -226,7 +214,6 @@ class CssTableCell extends ParentDataWidget<CssTableCellParentData> {
         data.percentWidth == percentWidth &&
         data.minWidth == minWidth &&
         data.softMinWidth == softMinWidth &&
-        data.leastImageWidth == leastImageWidth &&
         data.maxWidth == maxWidth &&
         data.fillsColumn == fillsColumn &&
         data.fixedIsMinimum == fixedIsMinimum &&
@@ -244,7 +231,6 @@ class CssTableCell extends ParentDataWidget<CssTableCellParentData> {
       ..percentWidth = percentWidth
       ..minWidth = minWidth
       ..softMinWidth = softMinWidth
-      ..leastImageWidth = leastImageWidth
       ..maxWidth = maxWidth
       ..fillsColumn = fillsColumn
       ..fixedIsMinimum = fixedIsMinimum
@@ -313,7 +299,6 @@ class CssTable extends MultiChildRenderObjectWidget {
     this.hasHostContent = false,
     this.stackedLines = 1,
     this.squeezeToFit = false,
-    this.adaptive = false,
     super.children,
   });
 
@@ -405,12 +390,6 @@ class CssTable extends MultiChildRenderObjectWidget {
   /// whose own width is wider than its container always does.
   final bool squeezeToFit;
 
-  /// Whether the table keeps its words whole and leaves what does not fit
-  /// to a block scroller (`HtmlOverflowStrategy.adaptive`): no column gets
-  /// narrower than its longest word or `nowrap` run, also with a width of
-  /// its own that does not fit and with `table-layout:fixed`.
-  final bool adaptive;
-
   @override
   RenderCssTable createRenderObject(BuildContext context) => RenderCssTable(
     rowCount: rowCount,
@@ -437,7 +416,6 @@ class CssTable extends MultiChildRenderObjectWidget {
     hasHostContent: hasHostContent,
     stackedLines: stackedLines,
     squeezeToFit: squeezeToFit,
-    adaptive: adaptive,
   );
 
   @override
@@ -466,8 +444,7 @@ class CssTable extends MultiChildRenderObjectWidget {
       ..measureCells = measureCells
       ..hasHostContent = hasHostContent
       ..stackedLines = stackedLines
-      ..squeezeToFit = squeezeToFit
-      ..adaptive = adaptive;
+      ..squeezeToFit = squeezeToFit;
   }
 
   @override
@@ -490,9 +467,8 @@ class CssTable extends MultiChildRenderObjectWidget {
 class RenderCssTable extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, CssTableCellParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, CssTableCellParentData>,
-        HtmlAdaptiveBox
-    implements HtmlFittingWidth, HtmlWideContentSource, CssMinContentBox {
+        RenderBoxContainerDefaultsMixin<RenderBox, CssTableCellParentData>
+    implements CssMinContentBox {
   /// Creates the render object; see [CssTable] for the arguments.
   RenderCssTable({
     required this._rowCount,
@@ -519,7 +495,6 @@ class RenderCssTable extends RenderBox
     this._hasHostContent = false,
     this._stackedLines = 1,
     this._squeezeToFit = false,
-    this._adaptive = false,
   });
 
   int _rowCount;
@@ -622,11 +597,7 @@ class RenderCssTable extends RenderBox
         (available + _percentBasisExtra) * percent / 100 - _percentInset,
       );
     }
-    // A `min-width` that does not fit the view gives way like a width of the
-    // table's own: only what its columns need scrolls.
-    return _adaptive && minimum > available && narrowsFor(minimum)
-        ? available
-        : minimum;
+    return minimum;
   }
 
   double? _maxWidth;
@@ -785,17 +756,6 @@ class RenderCssTable extends RenderBox
     markNeedsLayout();
   }
 
-  bool _adaptive;
-
-  /// See [CssTable.adaptive].
-  @override
-  bool get adaptive => _adaptive;
-  set adaptive(bool value) {
-    if (value == _adaptive) return;
-    _adaptive = value;
-    markNeedsLayout();
-  }
-
   @override
   void setupParentData(RenderBox child) {
     if (child.parentData is! CssTableCellParentData) {
@@ -841,20 +801,18 @@ class RenderCssTable extends RenderBox
 
   // --- Columns ---
 
-  /// The columns' measures. With [reporting] (the min-content width the
-  /// table reports to its parent) a cell whose fixed width is its minimum
+  /// The columns' measures. With [designed] (the width a table of a view that
+  /// scales messages to fit asks for) a cell whose fixed width is its minimum
   /// counts that width; laying the table out, it may still narrow.
-  List<CssTableColumnMeasure> _measureColumns({bool reporting = false}) =>
+  List<CssTableColumnMeasure> _measureColumns({bool designed = false}) =>
       cssDryMemo(
         this,
         #measureColumns,
-        reporting,
-        () => _measureColumnsUncached(reporting: reporting),
+        designed,
+        () => _measureColumnsUncached(designed: designed),
       );
 
-  List<CssTableColumnMeasure> _measureColumnsUncached({
-    bool reporting = false,
-  }) {
+  List<CssTableColumnMeasure> _measureColumnsUncached({bool designed = false}) {
     final cells = <CssTableCellWidth>[];
     for (
       var child = firstChild;
@@ -875,7 +833,7 @@ class RenderCssTable extends RenderBox
               child.getMaxIntrinsicWidth(double.infinity),
             );
       var fixed = data.fixedWidth;
-      if (reporting && fixed != null && data.fixedIsMinimum) {
+      if (designed && fixed != null && data.fixedIsMinimum) {
         min = math.max(min, fixed);
       }
       final cap = data.maxWidth;
@@ -971,22 +929,11 @@ class RenderCssTable extends RenderBox
         used = math.max(available, outer);
       }
       used = math.max(used, forcedMin);
-      final target = math.max(0.0, used - outer);
-      var columns = distributeFixedCssTableWidth(hints, target);
-      if (_adaptive &&
-          available.isFinite &&
-          (!_holdsWords(columns) ||
-              _sum(columns) > target + 0.01 &&
-                  narrowsFor(_sum(columns) + outer))) {
-        columns = _narrowColumns(
-          columns,
-          room: math.max(0.0, available - outer),
-          target: target,
-          available: available,
-        );
-        used = math.max(used, _sum(columns) + outer);
-      }
-      return (width: used, columns: columns, spacing: _horizontalSpacing);
+      return (
+        width: used,
+        columns: distributeFixedCssTableWidth(hints, math.max(0, used - outer)),
+        spacing: _horizontalSpacing,
+      );
     }
     final tooWide =
         width.fixed != null && available.isFinite && width.fixed! > available;
@@ -1024,113 +971,12 @@ class RenderCssTable extends RenderBox
       minWidth: math.max(forcedMin, _resolvedMinWidth(available)),
       maxWidth: _maxWidth,
       spacing: _horizontalSpacing,
-      squeeze: (tooWide && !_adaptive) || _squeezeToFit,
-      narrow: _adaptive
-          // Without a width of its own that does not fit, the table grows
-          // past its container as long as the view shows it whole.
-          ? (minimums, target, room) {
-              final fits = _sum(minimums) <= room + 0.01;
-              if (tooWide ? fits : !narrowsFor(_sum(minimums))) {
-                return minimums;
-              }
-              return _narrowColumns(
-                minimums,
-                room: room,
-                target: fits ? room : target,
-                available: available,
-                authoredMinimums: !tooWide,
-              );
-            }
-          : null,
+      squeeze: tooWide || _squeezeToFit,
     );
     return (
       width: layout.width,
       columns: layout.columns,
       spacing: layout.spacing,
-    );
-  }
-
-  static double _sum(List<double> widths) =>
-      widths.fold<double>(0, (total, width) => total + width);
-
-  /// Whether every cell's content fits [columns]. A single column is as
-  /// wide as the table gets anyway.
-  bool _holdsWords(List<double> columns) {
-    if (_columnCount == 1) return true;
-    for (
-      var child = firstChild;
-      child != null;
-      child = _data(child).nextSibling
-    ) {
-      final data = _data(child);
-      if (_inGrid(data) &&
-          child.getMinIntrinsicWidth(double.infinity) >
-              _spanWidth(data, columns, _horizontalSpacing) + 0.01) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /// [columns] narrowed to [target] px, or to what their words need up to
-  /// [room] px, without cutting a word ([narrowCssTableColumns]); wider
-  /// than [room] when even that does not fit and the table has to scroll.
-  /// [available] is the grid width the table is offered.
-  ///
-  /// Images keep a recognizable part of their width
-  /// ([CssTableCellParentData.leastImageWidth]). A cell's `min-width` and
-  /// icons count too with [authoredMinimums]; a
-  /// table whose own width does not fit gives them up, as it does its
-  /// width.
-  List<double> _narrowColumns(
-    List<double> columns, {
-    required double room,
-    required double target,
-    required double available,
-    bool authoredMinimums = false,
-  }) {
-    // A single column that takes all the room gets no narrower.
-    if (_columnCount == 1 && !authoredMinimums && target >= room - 0.01) {
-      return [room];
-    }
-    final floors = _contentMinimums(
-      (child, data) => math.max(
-        math.max(htmlFittingWidth(child, available), data.leastImageWidth ?? 0),
-        authoredMinimums ? data.minWidth ?? 0 : 0,
-      ),
-    );
-    final least = _sum(floors);
-    if (least <= room + 0.01) {
-      // A table narrower than the room grows for a line that does not wrap
-      // before the line scrolls.
-      final wanted = target >= room
-          ? target
-          : _sum(
-              _contentMinimums(
-                (child, data) => htmlFittingWidth(child, double.infinity),
-              ),
-            );
-      final narrowed = narrowCssTableColumns(
-        columns,
-        floors,
-        math.min(room, math.max(math.max(target, wanted), least)),
-      );
-      if (narrowed != null) return narrowed;
-    }
-    // What does not fit in a single column scrolls there on its own.
-    if (_columnCount == 1) return floors;
-    // The table scrolls: every column takes its min-content width as if it
-    // were offered the room, but content too wide for the view on its own
-    // (a long `<pre>` line, a URL) does not widen its column further than
-    // the view.
-    return _contentMinimums(
-      (child, data) => math.max(
-        math.max(
-          htmlFittingWidth(child, double.infinity),
-          math.max(data.minWidth ?? 0, data.leastImageWidth ?? 0),
-        ),
-        math.min(child.getMinIntrinsicWidth(double.infinity), available),
-      ),
     );
   }
 
@@ -1165,48 +1011,6 @@ class RenderCssTable extends RenderBox
     return [for (final column in columns) column.min];
   }
 
-  /// The width at which no column cuts a word: the offered width or less
-  /// when the table can narrow to it, else what it scrolls across.
-  @override
-  double fittingWidth(double offered) {
-    if (_isEmpty) return 0;
-    final own = getMinIntrinsicWidth(double.infinity);
-    if (!_adaptive) return own;
-    final insets = _borderInsets.horizontal;
-    final available = math.max(0.0, offered - insets);
-    if (_columnCount == 1) {
-      // One column is as narrow as its content gets.
-      final content = _contentMinimums(
-        (child, data) => math.max(
-          htmlFittingWidth(child, available),
-          math.max(data.minWidth ?? 0, data.leastImageWidth ?? 0),
-        ),
-      ).single;
-      final minimum = _resolvedMinWidth(available);
-      return math.max(
-            content + _horizontalSpacing * 2,
-            // A table that takes all it is offered does not need it.
-            minimum == available ? 0 : minimum,
-          ) +
-          insets;
-    }
-    if (!offered.isFinite) return own;
-    final fixedLayout = _fixedLayout && !_width.isAuto;
-    if (own <= offered &&
-        !fixedLayout &&
-        _resolvedMinWidth(available) <= available) {
-      return own;
-    }
-    final grid = _layoutColumns(offered, 0);
-    final columns = _sum(grid.columns);
-    final gaps = _columnCount + 1;
-    if (columns + grid.spacing * gaps <= available + 0.01) {
-      return math.min(own, offered);
-    }
-    final spacing = narrowsFor(columns) ? _horizontalSpacing : grid.spacing;
-    return columns + spacing * gaps + insets;
-  }
-
   @override
   double get minContentWidth {
     if (_isEmpty) return 0;
@@ -1219,55 +1023,9 @@ class RenderCssTable extends RenderBox
         data.minWidth ?? 0,
       ),
     );
-    return _sum(columns) +
+    return columns.fold<double>(0, (total, width) => total + width) +
         _horizontalSpacing * (_columnCount + 1) +
         _borderInsets.horizontal;
-  }
-
-  /// How far the only column reaches past the table's right edge. Tables
-  /// that may need more have a block scroller around them, which tells the
-  /// scope itself.
-  double _excess = 0;
-
-  @override
-  bool isCutIn(RenderBox view) =>
-      _excess > 0 && size.width + _excess > htmlShownWidth(this, view) + 0.01;
-
-  void _noteExcess(double width) {
-    _excess = _adaptive && _columnCount == 1
-        ? math.max(0, width - size.width)
-        : 0;
-    if (_excess > 0.01) {
-      _registered = true;
-      adaptiveScope?.registerWideBox(this);
-    } else if (_registered) {
-      _registered = false;
-      adaptiveScope?.unregisterWideBox(this);
-    }
-  }
-
-  bool _registered = false;
-
-  @override
-  HtmlWideContentKind get wideContentKind => HtmlWideContentKind.table;
-
-  /// The columns run out of the table, or cut the words in them.
-  @override
-  Rect? get wideContentRect {
-    if (_isEmpty || _columnWidths.length != _columnCount) return null;
-    var needed = 0.0;
-    for (var c = 0; c < _columnCount; c++) {
-      needed = math.max(needed, _columnLefts[c] + _columnWidths[c]);
-    }
-    if (!_adaptive && _columnCount > 1) {
-      final words = _contentMinimums(
-        (child, data) => htmlFittingWidth(child, double.infinity),
-      );
-      needed = math.max(needed, _sum(words) + _borderInsets.horizontal);
-    }
-    return needed > size.width + 0.5
-        ? Offset.zero & Size(needed, size.height)
-        : null;
   }
 
   double _spanWidth(
@@ -1290,17 +1048,91 @@ class RenderCssTable extends RenderBox
     if (_isEmpty) return 0;
     final insets = _borderInsets.horizontal;
     if (_fixedLayout && !_width.isAuto) {
+      final hints = _fixedColumnHints();
       var sum = _horizontalSpacing * (_columnCount + 1);
-      for (final hint in _fixedColumnHints()) {
+      for (final hint in hints) {
         sum += hint.fixed ?? 0;
       }
+      if (_squeezeToFit) sum = math.max(sum, _fixedLayoutNeed(hints));
       return sum + insets;
     }
-    return cssTableMinContent(
-          _measureColumns(reporting: true),
-          spacing: _horizontalSpacing,
-        ) +
+    final content = cssTableMinContent(
+      _measureColumns(),
+      spacing: _horizontalSpacing,
+    );
+    if (!_hasDesignedColumns) return content + insets;
+    // Fixed columns share the width of the table: they do not widen it.
+    final designed = cssTableMinContent(
+      _measureColumns(designed: true),
+      spacing: _horizontalSpacing,
+    );
+    return math.max(content, math.min(designed, _width.fixed ?? designed)) +
         insets;
+  }
+
+  /// Whether the table has columns of a fixed width side by side. One column
+  /// that takes nearly all the width, perhaps between two gutters, is a
+  /// wrapper: its content reflows, as in browsers.
+  bool get _hasDesignedColumns {
+    final widths = List<double>.filled(_columnCount, 0);
+    for (
+      var child = firstChild;
+      child != null;
+      child = _data(child).nextSibling
+    ) {
+      final data = _data(child);
+      final fixed = data.fixedWidth;
+      if (fixed == null || !data.fixedIsMinimum || !_inGrid(data)) continue;
+      if (_columnSpan(data) > 1) continue;
+      widths[data.column] = math.max(widths[data.column], fixed);
+    }
+    final sum = widths.fold<double>(0, (total, width) => total + width);
+    return sum > 0 && widths.reduce(math.max) < sum * 0.85;
+  }
+
+  /// The width a `table-layout:fixed` table needs to hold the content of its
+  /// columns, which share it by their [hints], not by what they hold.
+  double _fixedLayoutNeed(List<CssTableColumnHint> hints) {
+    // Browsers ignore the `min-width` of a cell here.
+    final content = _contentMinimums(
+      (child, data) => child.getMinIntrinsicWidth(double.infinity),
+    );
+    var fixed = 0.0;
+    var percent = 0.0;
+    var flexible = 0;
+    var widest = 0.0;
+    var least = 0.0;
+    for (var i = 0; i < _columnCount; i++) {
+      if (hints[i].percent case final share? when share > 0) {
+        percent += share;
+        least += content[i];
+      } else if (hints[i].fixed case final width?) {
+        fixed += width;
+        least += width;
+      } else {
+        flexible++;
+        widest = math.max(widest, content[i]);
+        least += content[i];
+      }
+    }
+    // Percentages that leave room without a column to take it share it.
+    final whole = flexible == 0 && fixed == 0 ? percent : 100.0;
+    var needed = 0.0;
+    for (var i = 0; i < _columnCount; i++) {
+      if (hints[i].percent case final share? when share > 0) {
+        needed = math.max(needed, content[i] * whole / share);
+      }
+    }
+    if (flexible > 0 && percent < 100) {
+      needed = math.max(
+        needed,
+        (fixed + flexible * widest) * 100 / (100 - percent),
+      );
+    }
+    // A long word in a narrow column does not widen the message out of
+    // proportion: it reaches into the next one.
+    return math.max(least, math.min(needed, least * 1.5)) +
+        _horizontalSpacing * (_columnCount + 1);
   }
 
   @override
@@ -1646,7 +1478,6 @@ class RenderCssTable extends RenderBox
         rows.gridHeight(_verticalSpacing) + insets.vertical,
       ),
     );
-    _noteExcess(gridWidth + insets.horizontal);
   }
 
   /// The bottom of a cell's content box: the baseline of a cell without

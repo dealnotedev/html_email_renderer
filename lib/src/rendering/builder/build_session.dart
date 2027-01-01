@@ -32,6 +32,7 @@ import 'grid_layout.dart';
 import 'float_layout.dart';
 import 'inline_flow.dart';
 import 'positioned_layout.dart';
+import 'predicates.dart';
 import 'quote_folds.dart';
 import 'subtree_facts.dart';
 import 'tree_walk.dart';
@@ -49,8 +50,9 @@ import 'tree_walk.dart';
 ///   [readsAvailableWidth]);
 /// - memo tables whose entries never depend on build order (resolved
 ///   contexts, subtree and ancestor facts, author declarations);
-/// - the scoped box-nesting counter, changed only through [nestBox], which
-///   restores it when the nested build returns or throws.
+/// - scoped state, restored when the nested build returns or throws: the
+///   box-nesting counter ([nestBox]), the open links ([withOpenLink]) and
+///   [inFixedLayout].
 ///
 /// What depends on an element's place in the tree travels down in its
 /// `HtmlRenderContext` (computed style, inherited style, whether it is a
@@ -133,10 +135,6 @@ class BuildSession {
   /// view.
   int messageEpoch = 0;
 
-  /// Whether `HtmlOverflowStrategy.adaptive` lays the message out: words
-  /// stay whole and the blocks that still do not fit scroll.
-  bool get adaptiveOverflow => config.overflow == HtmlOverflowStrategy.adaptive;
-
   /// What the links of this build resolve against. Immutable, so a link's
   /// description closure may keep it.
   HtmlLinkScope get linkScope {
@@ -178,6 +176,11 @@ class BuildSession {
       _openLinks.removeLast();
     }
   }
+
+  /// Whether the content of a button, an inline-block link, is being built.
+  bool get inButton =>
+      _openLinks.isNotEmpty &&
+      _openLinks.last.$2.display == CssDisplay.inlineBlock;
 
   /// The computed style of [anchor] while its content is built, or, for a
   /// link the anchor handler does not build (the boxes a
@@ -399,11 +402,36 @@ class BuildSession {
   /// like text directly in the box.
   int? lineClamp;
 
-  /// Records a declared fixed width for the fit-to-width hint.
-  void noteFixedWidth(double? px) {
-    if (px != null && px.isFinite && px > maxDeclaredFixedWidth) {
-      maxDeclaredFixedWidth = px;
+  /// Whether the nearest table around the content being built has a fixed
+  /// layout: its columns, unlike those of other tables, do not grow with what
+  /// they hold. Null outside of tables.
+  bool? inFixedLayout;
+
+  /// Records the declared fixed width [px] of a box for the fit-to-width
+  /// hint, no wider than its `max-width` in [cap]. A box that follows its
+  /// container (a `max-width` of `100%` in its [style]) asks for no width,
+  /// unless [px] is its `min-width` ([isMinimum]).
+  void noteFixedWidth(
+    double? px, {
+    HtmlStyle? style,
+    double? cap,
+    bool isMinimum = false,
+  }) {
+    if (px == null || !px.isFinite) return;
+    // What is hidden does not show when it is cut off. Its parts may be
+    // visible again, so each tells for itself.
+    if (style?.visibilityHidden == true) return;
+    if (!isMinimum &&
+        style != null &&
+        staysInContainer(
+          style.maxWidth,
+          fontSize: style.resolvedFontSize,
+          rootFontSize: rootStyle.resolvedFontSize,
+        )) {
+      return;
     }
+    final width = cap == null ? px : math.min(px, cap);
+    if (width > maxDeclaredFixedWidth) maxDeclaredFixedWidth = width;
   }
 
   bool _readsAvailableWidth = false;

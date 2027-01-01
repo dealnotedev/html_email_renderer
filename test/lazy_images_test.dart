@@ -215,7 +215,7 @@ void main() {
       _tall(images),
       config: const HtmlRenderConfig(
         selection: HtmlSelectionConfig(enabled: false),
-        overflow: HtmlOverflowStrategy.fitToWidth,
+        overflow: HtmlOverflowStrategy.scrollableBlocks,
       ),
     );
     await _settle(tester);

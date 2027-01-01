@@ -14,7 +14,10 @@ Future<void> _pump(
   WidgetTester tester,
   String html, {
   double width = 400,
-  HtmlRenderConfig config = const HtmlRenderConfig(),
+  HtmlRenderConfig config = const HtmlRenderConfig(
+    // Lines wider than the view keep their size.
+    overflow: HtmlOverflowStrategy.clip,
+  ),
 }) => tester.pumpWidget(
   MaterialApp(
     home: Align(

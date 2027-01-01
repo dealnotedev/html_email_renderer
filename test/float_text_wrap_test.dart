@@ -11,7 +11,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
-import 'package:html_email_renderer/src/rendering/layout/block_overflow_scroll.dart';
 import 'package:html_email_renderer/src/rendering/layout/float_flow.dart';
 import 'package:html_email_renderer/src/rendering/layout/float_text_wrap.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,14 +70,6 @@ Offset _word(WidgetTester tester, String word) {
   }
   throw StateError('no paragraph with "$word"');
 }
-
-/// The blocks of the message that scroll sideways on their own.
-List<RenderBlockScrollViewport> _scrolls(WidgetTester tester) => tester
-    .allRenderObjects
-    .whereType<RenderBlockScrollViewport>()
-    .where((box) => box.overflows)
-    .toSet()
-    .toList();
 
 /// The first float of the document: its margin box, relative to the view.
 /// The first float of the first flow (a float met in a line of text
@@ -453,32 +444,6 @@ void main() {
         '<div style="white-space:nowrap;padding:5px">one long nowrap row</div>',
       );
       expect(_word(tester, 'one long'), const Offset(5, 50));
-      expect(_scrolls(tester), isEmpty);
-    });
-
-    testWidgets('scroll below the float when they are wider than the flow', (
-      tester,
-    ) async {
-      final line = List.generate(12, (i) => 'word$i').join(' ');
-      await _pump(
-        tester,
-        '$float<pre style="margin:0;font:16px/20px monospace">short\n$line\n'
-        'END</pre><p style="margin:0">Text with a '
-        '<span style="white-space:nowrap">$line END2</span></p>',
-      );
-      expect(_word(tester, 'short'), const Offset(80, 0));
-      expect(_word(tester, 'word0'), const Offset(0, 50));
-      final scrolling = _scrolls(tester);
-      expect(scrolling, hasLength(2));
-      expect(scrolling.map((box) => box.size.width), everyElement(400));
-      for (final box in scrolling) {
-        final position = box.offset as ScrollPosition;
-        position.jumpTo(position.maxScrollExtent);
-      }
-      await tester.pump();
-      expect(_word(tester, 'word11').dx, closeTo(400 - 6 * 16, 1));
-      expect(_word(tester, 'END2').dx, closeTo(400 - 4 * 16, 1));
-      expect(_word(tester, 'short'), const Offset(80, 0));
     });
   });
 

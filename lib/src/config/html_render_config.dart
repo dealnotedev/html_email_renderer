@@ -92,37 +92,12 @@ enum HtmlEmailColorMode {
 ///
 /// Whatever the strategy, the message never paints outside the view's bounds,
 /// the way a WebView keeps a page inside its frame, with one exception for
-/// [adaptive], [clip], [fitToWidth] and [scrollableBlocks] (see [clip]).
+/// [clip], [fitToWidth] and [scrollableBlocks] (see [clip]).
 enum HtmlOverflowStrategy {
-  /// Lay the message out at the view's width like [clip], keep words,
-  /// numbers and `nowrap` text whole, and let each block that still does not
-  /// fit scroll horizontally on its own. The default.
-  ///
-  /// Newsletters reflow exactly as under [clip]: a fixed 600px layout table,
-  /// nested tables and hybrid columns narrow to a phone's width and nothing
-  /// scrolls sideways. Unlike [clip], a table column never gets narrower
-  /// than its longest word, amount or `nowrap` run; only long tokens such as
-  /// URLs are broken, and a table's `min-width` gives way to the view like
-  /// its width. A table whose columns do not fit at those widths, a
-  /// long `<pre>` or `nowrap` line, a block with a fixed pixel width, a row
-  /// of flex items and a box the author scrolls (`overflow-x: auto`) then
-  /// pan within the view's width, as [scrollableBlocks] describes, and start
-  /// at their start edge (the right one in right-to-left text). The
-  /// innermost block that is too wide scrolls: a wide data table inside a
-  /// newsletter pans while the text around it stays in place.
-  ///
-  /// `HtmlRenderReport.wideContent` lists what did not fit. What leaves the
-  /// view by its position (an absolutely positioned box, a relative offset, a
-  /// negative margin) and an inline flex container are still clipped like
-  /// under [clip]. The clip is extended vertically by the ink of inline boxes,
-  /// like [clip]'s.
-  adaptive,
-
   /// Lay the message out at the view's width and clip anything that overflows
   /// it (for example a wide data table on a phone, or a negative margin). A
   /// table with a fixed width narrows to the view, breaking words when its
-  /// columns are too many, and what is clipped cannot be reached:
-  /// `HtmlRenderReport.wideContent` lists it.
+  /// columns are too many, and what is clipped cannot be reached.
   ///
   /// The clip is extended vertically, never horizontally, by the padding,
   /// border and background of inline boxes (a padded link or span on the
@@ -142,8 +117,22 @@ enum HtmlOverflowStrategy {
   clip,
 
   /// Scale an oversized message down to fit the view's width, like a mobile
-  /// mail client. Its clip is
-  /// extended by the ink of inline boxes like [clip]'s.
+  /// mail client or a WebView in overview mode. The default.
+  ///
+  /// The message is laid out at the view's width first, with its `@media`
+  /// rules for that width. Only when something in it still does not fit (a
+  /// fixed 600px layout table, a word wider than its column) is the whole
+  /// message laid out as wide as that needs and painted smaller, down to
+  /// [HtmlRenderConfig.fitToWidthMinScale] (less far with large system text, see
+  /// `HtmlAccessibilityConfig.textScaleLimitsFitToWidth`). What still does not
+  /// fit there narrows, which can break words in tables, or is clipped.
+  /// Pictures narrow with the view and do not scale the message.
+  /// `HtmlRenderReport.fitScale` tells the scale.
+  ///
+  /// A sliver shows a message that fits in parts, like [clip], when its
+  /// styles alone tell that it does; otherwise it lays out the whole message.
+  ///
+  /// Its clip is extended by the ink of inline boxes like [clip]'s.
   fitToWidth,
 
   /// Lay the message out at the view's width and let the user pan
@@ -453,7 +442,7 @@ class HtmlRenderConfig {
     this.maxImageWidth,
     this.maxImageHeight,
     this.defaultTableCellSpacing = 0,
-    this.overflow = HtmlOverflowStrategy.adaptive,
+    this.overflow = HtmlOverflowStrategy.fitToWidth,
     this.fitToWidthMinScale = 0.5,
     this.fallbackHorizontalPadding = 0,
     this.documentDirection,
@@ -895,21 +884,9 @@ class HtmlRenderConfig {
   final double defaultTableCellSpacing;
 
   /// What happens to content wider than the view. Defaults to
-  /// [HtmlOverflowStrategy.adaptive]: the message reflows to the view's
-  /// width, and a block that cannot (a data table, a long `<pre>` line)
-  /// scrolls sideways on its own.
+  /// [HtmlOverflowStrategy.fitToWidth].
   final HtmlOverflowStrategy overflow;
 
-  /// Scales the whole email down to fit a narrow viewport, the way a mobile mail
-  /// client (or a mobile browser's viewport) presents an oversized email: the
-  /// layout is computed at its natural width, then the result is shrunk to fit.
-  ///
-  /// Responsive emails (those that adapt via `@media`, `width:100%`, etc.) reach
-  /// the viewport width on their own and are left at scale 1; only content that
-  /// stays wider than the viewport (fixed-width/legacy layouts) is scaled down,
-  /// so it's shown whole instead of clipped on the right. Off by default
-  /// (see [overflow]).
-  ///
   /// Lower bound for the [HtmlOverflowStrategy.fitToWidth] scale. Wider
   /// content is re-laid out at a narrower logical width once this floor is
   /// reached, keeping the painted result inside the viewport without making

@@ -1,3 +1,4 @@
+import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +18,7 @@ void main() {
         'line-height:28px">Bullet item text that wraps onto another line</div>'
         '</td></tr></table>',
         width: 360,
+        config: const HtmlRenderConfig(overflow: HtmlOverflowStrategy.clip),
       ),
     );
     final bullet = renderFixRichContaining(tester, '•')!;

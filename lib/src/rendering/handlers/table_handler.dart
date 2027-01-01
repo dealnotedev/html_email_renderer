@@ -221,7 +221,11 @@ class TableHandler extends HtmlElementHandler {
     final cssFloating = style.float != null && !fillsWidth;
     // `<table align="left|right">` floats (HTML rendering rules), unless a
     // responsive override made it full width.
-    final legacyAlignFloating = legacyAlignSide != null && !fillsWidth;
+    final legacyAlignFloating =
+        legacyAlignSide != null &&
+        !fillsWidth &&
+        context.builder.session.owner.authoredValueFor(element, 'float') ==
+            null;
     final floatSide = cssFloating
         ? style.float
         : legacyAlignFloating
@@ -257,7 +261,6 @@ class TableHandler extends HtmlElementHandler {
       percentHeightPx: _structuralPercentHeight(element, context),
     );
     final box = tables.tableBoxStyle(style, includeBorders: !grid.collapsed);
-    Widget scrollable(Widget table) => tables.scrollable(table, grid, style);
     if (floatSide != null) {
       return [
         ...fostered,
@@ -270,7 +273,7 @@ class TableHandler extends HtmlElementHandler {
                   ? Alignment.topRight
                   : Alignment.topLeft,
               heightFactor: 1,
-              child: scrollable(context.builder.decorate(grid.widget, box)),
+              child: context.builder.decorate(grid.widget, box),
             ),
           ),
           legacyPercentColumn ? w.value : _floatColumnPercent(element, context),
@@ -297,7 +300,7 @@ class TableHandler extends HtmlElementHandler {
             baseline: TextBaseline.alphabetic,
             child: SelfScaledInlineBox(
               child: CssInlineBaseline(
-                child: scrollable(context.builder.decorate(grid.widget, box)),
+                child: context.builder.decorate(grid.widget, box),
               ),
             ),
           ),
@@ -309,7 +312,7 @@ class TableHandler extends HtmlElementHandler {
     final collapsible = context.decorateBlock(grid.widget, box: box);
     // A table does not overlap floats: beside one only when it fits.
     final positioned = avoidingFloats(
-      _position(scrollable(collapsible.box), element, context),
+      _position(collapsible.box, element, context),
       style,
       context.config.baseFontSize,
     );

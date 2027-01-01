@@ -84,6 +84,9 @@ void main() {
         '<div style="$_red"><div style="opacity:.9"><table width="900"><tr>'
         '<td style="color:#00f">XXXXXX</td><td>XXXX</td>'
         '<td style="color:#00f">${'X' * 50}</td></tr></table></div></div>',
+        config: const HtmlRenderConfig(
+          overflow: HtmlOverflowStrategy.scrollableBlocks,
+        ),
       ),
     );
     final before = (await _redInk(tester))!;

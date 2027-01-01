@@ -10,6 +10,7 @@ import '../css/css_values.dart';
 import '../css/html_style.dart';
 import '../css/style_resolver.dart';
 import '../widget/quote_fold_scope.dart';
+import 'builder/width_estimate.dart';
 import 'builder/build_session.dart';
 import 'builder/root_chunks.dart';
 import 'element_handler.dart';
@@ -149,6 +150,17 @@ class HtmlTreeBuilder {
   /// columns and unbreakable content wider than any one declaration.
   @internal
   double get maxDeclaredFixedWidth => _session.maxDeclaredFixedWidth;
+
+  /// A width from which on the message in [body] is known to fit, when it
+  /// does at the width it was built for; infinite otherwise
+  /// ([HtmlWidthEstimate]).
+  @internal
+  double widthThatFits(dom.Element body) {
+    final needed = HtmlWidthEstimate(_session).ofMessage(body);
+    return needed <= _session.resolver.availableWidth
+        ? needed
+        : double.infinity;
+  }
 
   /// Records a fixed width, in logical px, that content of this build was
   /// declared with (a `width="600"` table, a 640px image). The view uses

@@ -15,7 +15,6 @@ Future<void> _pump(
   WidgetTester tester,
   String html, {
   double width = 400,
-  HtmlOverflowStrategy overflow = HtmlOverflowStrategy.adaptive,
 }) async {
   tester.view.physicalSize = Size(width, 1600);
   tester.view.devicePixelRatio = 1;
@@ -31,9 +30,10 @@ Future<void> _pump(
               child: HtmlEmailView(
                 html:
                     '<div style="font-size:16px;line-height:20px">$html</div>',
-                config: HtmlRenderConfig(
-                  overflow: overflow,
-                  selection: const HtmlSelectionConfig(enabled: false),
+                config: const HtmlRenderConfig(
+                  // Rows wider than the view keep their size.
+                  overflow: HtmlOverflowStrategy.clip,
+                  selection: HtmlSelectionConfig(enabled: false),
                 ),
               ),
             ),
@@ -448,12 +448,8 @@ void main() {
           '<div style="flex:none;width:500px">A</div></div>'
           '<div style="display:flex;justify-content:safe center">'
           '<div style="flex:none;width:500px">B</div></div>';
-      await _pump(tester, html, overflow: HtmlOverflowStrategy.clip);
-      expect(_at(tester, 'A'), const Offset(-50, 0));
-      expect(_at(tester, 'B'), const Offset(0, 20));
-      // The default scrolls the row from its start: nothing is out of reach.
       await _pump(tester, html);
-      expect(_at(tester, 'A'), Offset.zero);
+      expect(_at(tester, 'A'), const Offset(-50, 0));
       expect(_at(tester, 'B'), const Offset(0, 20));
     });
 

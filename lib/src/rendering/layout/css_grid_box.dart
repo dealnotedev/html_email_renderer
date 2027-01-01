@@ -4,10 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import 'dry_baseline.dart';
 import 'vertical_align_box.dart';
-import 'wide_content.dart' show HtmlWideContentSource, htmlWideChildrenRect;
 
 /// One column track of a [CssGridBox]: a fixed size, a share of the
 /// container's width, a flexible `fr` share of the space left, or sized to
@@ -129,8 +127,7 @@ class CssGridParentData extends ContainerBoxParentData<RenderBox> {
 class RenderCssGridBox extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, CssGridParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, CssGridParentData>
-    implements HtmlWideContentSource {
+        RenderBoxContainerDefaultsMixin<RenderBox, CssGridParentData> {
   /// Creates a grid container.
   RenderCssGridBox({
     required this._tracks,
@@ -178,12 +175,6 @@ class RenderCssGridBox extends RenderBox
     _textDirection = value;
     markNeedsLayout();
   }
-
-  @override
-  HtmlWideContentKind get wideContentKind => HtmlWideContentKind.block;
-
-  @override
-  Rect? get wideContentRect => htmlWideChildrenRect(this);
 
   /// How many times a grid layout (or dry layout) ran, for tests that check
   /// that nested containers lay out in linear time.

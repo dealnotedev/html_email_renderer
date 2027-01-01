@@ -6,7 +6,6 @@ import 'package:html/dom.dart' as dom;
 
 import '../../accessibility/aria.dart';
 import '../../accessibility/document_order.dart';
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../config/html_render_config.dart';
 import '../../css/bidi_direction.dart';
 import '../../css/css_length.dart';
@@ -19,7 +18,6 @@ import '../handlers/handler_utils.dart';
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../html_render_context.dart';
-import '../layout/block_overflow_scroll.dart' show HtmlBlockScroller;
 import '../layout/css_table/collapsed_borders.dart';
 import '../layout/css_table/column_widths.dart';
 import '../layout/css_table/render_css_table.dart';
@@ -38,11 +36,7 @@ import 'subtree_facts.dart';
 /// What [CssTableLayout.buildTableGrid] built.
 class CssTableGridResult {
   /// Creates a result.
-  CssTableGridResult({
-    required this.widget,
-    required this.collapsed,
-    this.mayBeWide = false,
-  });
+  CssTableGridResult({required this.widget, required this.collapsed});
 
   /// The captions and the grid.
   final Widget widget;
@@ -50,11 +44,6 @@ class CssTableGridResult {
   /// Whether the grid draws the table's borders itself (collapsing border
   /// model), so the table's box must not draw them again.
   final bool collapsed;
-
-  /// Whether the grid can need more width than a phone has although its
-  /// cells wrap: it has several columns, or a `min-width`. A single column
-  /// is as narrow as the content that has to scroll in it.
-  final bool mayBeWide;
 }
 
 /// CSS tables: `<table>` elements, `display:table` boxes and the anonymous
@@ -88,11 +77,7 @@ class CssTableLayout {
   /// Images up to this size (icons, avatars, bullets) keep their width in a
   /// table like in a browser; larger ones shrink before the table overflows
   /// a narrow view.
-  static const double _iconSize = 64;
-
-  /// What a larger image keeps of its width in a table that narrows or
-  /// scrolls under `HtmlOverflowStrategy.adaptive`.
-  static const double _leastImageWidth = 40;
+  static const double iconSize = 64;
 
   /// The anonymous table row around a run of `display:table-cell` siblings
   /// whose parent's children inherit [inherited].
@@ -187,37 +172,17 @@ class CssTableLayout {
           cellRun: cellElements?.toList(),
         );
         if (!decorateTable) {
-          return alignTable(
-            scrollable(grid.widget, grid, ctx.style),
-            ctx.style,
-          );
+          return alignTable(grid.widget, ctx.style);
         }
         final box = tableBoxStyle(
           ctx.style,
           includeBorders: !grid.collapsed,
           html: false,
         );
-        return alignTable(
-          scrollable(session.boxes.decorate(grid.widget, box), grid, ctx.style),
-          ctx.style,
-        );
+        return alignTable(session.boxes.decorate(grid.widget, box), ctx.style);
       }),
     );
   }
-
-  /// [table], the box with [style] around [grid], scrolling on its own when
-  /// its columns do not fit (`HtmlOverflowStrategy.adaptive`).
-  Widget scrollable(Widget table, CssTableGridResult grid, HtmlStyle style) =>
-      session.adaptiveOverflow && grid.mayBeWide
-      ? HtmlBlockScroller.adaptive(
-          message: session.messageEpoch,
-          kind: HtmlWideContentKind.table,
-          yields: true,
-          measures: true,
-          textDirection: style.textDirection,
-          child: table,
-        )
-      : table;
 
   /// Positions a table box that is narrower than its container like any
   /// block ([BoxDecorator.blockAlignment]).
@@ -535,6 +500,7 @@ class CssTableLayout {
       width: width,
       percentHeightPx: percentHeightPx,
     );
+    final fixedLayout = style.tableLayoutFixed == true && !sizing.width.isAuto;
     final children = <Widget>[
       for (final placed in slots)
         _cellWidget(
@@ -545,6 +511,7 @@ class CssTableLayout {
           fixedIsMinimum: (facts) =>
               session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
               (sizing.width.percent == null || !facts.hasVisibleText),
+          fixedLayout: fixedLayout,
           columns: columns,
           rtl: rtl,
           cellPadding: cellPadding,
@@ -582,7 +549,7 @@ class CssTableLayout {
       heightPercent: sizing.heightPercent,
       horizontalSpacing: spacing.h,
       verticalSpacing: spacing.v,
-      fixedLayout: style.tableLayoutFixed == true && !sizing.width.isAuto,
+      fixedLayout: fixedLayout,
       textDirection: direction,
       collapsedBorders: borderGrid,
       semantics: dataTable ? CssTableSemantics.data : CssTableSemantics.layout,
@@ -608,17 +575,9 @@ class CssTableLayout {
       // A view that scales messages to fit has already chosen the widest
       // width it lays out at; what still does not fit narrows.
       squeezeToFit: session.config.overflow == HtmlOverflowStrategy.fitToWidth,
-      adaptive: session.adaptiveOverflow,
       children: children,
     );
-    return CssTableGridResult(
-      widget: withCaptions(grid),
-      collapsed: collapse,
-      mayBeWide:
-          columns > 1 ||
-          sizing.minWidth != null ||
-          slots.any((placed) => placed.cell.ctx.style.minWidth != null),
-    );
+    return CssTableGridResult(widget: withCaptions(grid), collapsed: collapse);
   }
 
   /// Whether a host handler renders an element of an anonymous [cell].
@@ -962,10 +921,20 @@ class CssTableLayout {
         }
       }
     }
-    if (tableWidth.fixed != null) {
-      session.noteFixedWidth(tableWidth.fixed! + inset);
-    }
     double? grid(double? px) => px == null ? null : math.max(0.0, px - inset);
+    final maxWidth = grid(_px(style.maxWidth, style));
+    if (tableWidth.fixed case final fixed?) {
+      session.noteFixedWidth(
+        fixed + inset,
+        style: style,
+        cap: maxWidth == null ? null : maxWidth + inset,
+      );
+    }
+    session.noteFixedWidth(
+      _px(style.minWidth, style),
+      style: style,
+      isMinimum: true,
+    );
     final height = percentHeightPx ?? _px(style.height, style);
     final h = style.height;
     return (
@@ -978,7 +947,7 @@ class CssTableLayout {
           : null,
       // A px `max-width` caps the grid; the table box itself stays as wide
       // as the table (a box with only `max-width` would fill its container).
-      maxWidth: grid(_px(style.maxWidth, style)),
+      maxWidth: maxWidth,
       height: height == null
           ? null
           : math.max(0.0, height - (borderBox ? verticalInset : 0)),
@@ -1055,6 +1024,7 @@ class CssTableLayout {
   Widget _cellWidget(
     _PlacedCell placed, {
     required bool Function(ElementFacts facts) fixedIsMinimum,
+    required bool fixedLayout,
     required int columns,
     required bool rtl,
     required double cellPadding,
@@ -1151,10 +1121,17 @@ class CssTableLayout {
           ? CssTableVerticalAlign.middle
           : CssTableVerticalAlign.baseline,
     );
-    Widget content = CssTableCellContent(
-      verticalAlign: verticalAlign,
-      child: _cellContentOf(cell, ctx),
-    );
+    final inFixedLayout = session.inFixedLayout;
+    session.inFixedLayout = fixedLayout;
+    Widget content;
+    try {
+      content = CssTableCellContent(
+        verticalAlign: verticalAlign,
+        child: _cellContentOf(cell, ctx),
+      );
+    } finally {
+      session.inFixedLayout = inFixedLayout;
+    }
     final boxSizing = style.boxSizing == CssBoxSizing.borderBox;
     final padding = style.padding == null
         ? EdgeInsets.all(cellPadding)
@@ -1257,6 +1234,9 @@ class CssTableLayout {
     // widest unbreakable content (Chrome). An authored minimum also wins
     // when the two width bounds conflict.
     final minWidthPx = _px(style.minWidth, style);
+    if (!fixedLayout) {
+      session.noteFixedWidth(minWidthPx, style: style, isMinimum: true);
+    }
     final authoredMax = _px(style.maxWidth, style);
     final maxWidthPx = authoredMax == null
         ? null
@@ -1294,9 +1274,6 @@ class CssTableLayout {
       percentWidth: percentWidth,
       minWidth: minWidth > 0 ? minWidth : null,
       softMinWidth: images.soft > 0 ? images.soft + horizontalExtra : null,
-      leastImageWidth: images.soft > 0
-          ? _leastImageWidth + horizontalExtra
-          : null,
       maxWidth: maxWidthPx == null
           ? null
           : boxSizing
@@ -1369,7 +1346,7 @@ class CssTableLayout {
           px +=
               math.max(0.0, margin?.left ?? 0) +
               math.max(0.0, margin?.right ?? 0);
-          if (px <= _iconSize) {
+          if (px <= iconSize) {
             if (px > hard) hard = px;
           } else if (px > soft) {
             soft = px;

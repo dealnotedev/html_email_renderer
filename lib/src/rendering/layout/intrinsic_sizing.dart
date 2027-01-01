@@ -9,7 +9,6 @@ import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import 'css_table/render_css_table.dart' show RenderCssTableCellContent;
 import 'dry_baseline.dart';
-import 'fitting_width.dart' show CssMinContentBox, cssImageWidthIn;
 
 /// The intrinsic sizing keywords (`min-content`, `max-content`,
 /// `fit-content`, `stretch`; see [CssSizingKeyword]) of a box's `width`,
@@ -879,4 +878,25 @@ class RenderCssIntrinsicWidth extends RenderShiftedBox {
       ..add(DiagnosticsProperty<Alignment>('alignment', _alignment))
       ..add(FlagProperty('block', value: _block, ifTrue: 'block'));
   }
+}
+
+/// A box that knows the min-content width CSS gives it. An image reports none
+/// to its container, so that one wider than the view shrinks as with
+/// `max-width:100%`, and neither does a table for the images in it.
+abstract interface class CssMinContentBox {
+  /// The box's min-content width, with fixed-width images at their width.
+  double get minContentWidth;
+}
+
+/// The width the widest fixed-width image in [box] needs, with the padding
+/// around it and the columns beside it.
+double cssImageWidthIn(RenderBox box) {
+  if (box is CssMinContentBox) return (box as CssMinContentBox).minContentWidth;
+  var widest = 0.0;
+  box.visitChildren((child) {
+    if (child is RenderBox) widest = math.max(widest, cssImageWidthIn(child));
+  });
+  return box is RenderPadding && widest > 0
+      ? widest + box.padding.resolve(box.textDirection).horizontal
+      : widest;
 }

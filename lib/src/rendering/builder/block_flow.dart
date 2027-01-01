@@ -522,7 +522,7 @@ class BlockFlow {
       final paragraph = paragraphs.build(buffer);
       if (paragraph != null) {
         placeContent();
-        out.add(paragraphs.scrollable(paragraph));
+        out.add(paragraph);
       }
       buffer.clear();
     }

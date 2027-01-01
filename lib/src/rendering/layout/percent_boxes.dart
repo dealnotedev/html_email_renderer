@@ -3,11 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/css_length.dart';
 import '../../widget/html_ink_overflow.dart';
-import 'fitting_width.dart';
-import 'wide_content.dart' show HtmlWideContentSource;
 
 /// CSS percentage padding: every side is a fraction of the containing
 /// block's width (vertical sides included), plus a fixed [offsets] part for
@@ -913,6 +910,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
     required this.rootFontSize,
     this.extra = 0,
     this.shrinkWrap = false,
+    this.givesWay = false,
     this.alignment = Alignment.topLeft,
     this.overflowAlignment,
     super.child,
@@ -940,6 +938,11 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
   /// containing block's; the box is then as wide as its child.
   final bool shrinkWrap;
 
+  /// Whether the box asks the boxes around it for no more than its content
+  /// needs when its `max-width` follows them (`width:600px; max-width:100%`):
+  /// a view that scales messages to fit does not scale this one for it.
+  final bool givesWay;
+
   /// Where the sized child sits in the containing block.
   final Alignment alignment;
 
@@ -956,6 +959,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
         rootFontSize: rootFontSize,
         extra: extra,
         shrinkWrap: shrinkWrap,
+        givesWay: givesWay,
         alignment: alignment,
         overflowAlignment: overflowAlignment,
       );
@@ -973,6 +977,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
       ..rootFontSize = rootFontSize
       ..extra = extra
       ..shrinkWrap = shrinkWrap
+      ..givesWay = givesWay
       ..alignment = alignment
       ..overflowAlignment = overflowAlignment;
   }
@@ -990,7 +995,7 @@ class CssWidthBox extends SingleChildRenderObjectWidget {
 
 /// The render object behind [CssWidthBox].
 class RenderCssWidthBox extends RenderAligningShiftedBox
-    implements HtmlInkOverflow, HtmlFittingWidth, HtmlWideContentSource {
+    implements HtmlInkOverflow {
   /// Creates the render object; see [CssWidthBox].
   RenderCssWidthBox({
     this._width,
@@ -1000,6 +1005,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
     required this._rootFontSize,
     this._extra = 0,
     this._shrinkWrap = false,
+    this._givesWay = false,
     this._overflowAlignment,
     super.alignment = Alignment.topLeft,
     super.child,
@@ -1012,6 +1018,7 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   double _rootFontSize;
   double _extra;
   bool _shrinkWrap;
+  bool _givesWay;
   Alignment? _overflowAlignment;
   RenderHtmlInkOverflowScope? _inkScope;
 
@@ -1028,12 +1035,6 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
     return (child.parentData! as BoxParentData).offset & child.size;
   }
 
-  @override
-  HtmlWideContentKind get wideContentKind => HtmlWideContentKind.block;
-
-  @override
-  Rect? get wideContentRect => inkOverflowRect;
-
   set overflowAlignment(Alignment? value) {
     if (value == _overflowAlignment) return;
     _overflowAlignment = value;
@@ -1044,6 +1045,13 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   set shrinkWrap(bool value) {
     if (value == _shrinkWrap) return;
     _shrinkWrap = value;
+    markNeedsLayout();
+  }
+
+  /// See [CssWidthBox.givesWay].
+  set givesWay(bool value) {
+    if (value == _givesWay) return;
+    _givesWay = value;
     markNeedsLayout();
   }
 
@@ -1137,8 +1145,12 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   }
 
   @override
-  double computeMinIntrinsicWidth(double height) =>
-      usedWidth(double.infinity) ?? child?.getMinIntrinsicWidth(height) ?? 0;
+  double computeMinIntrinsicWidth(double height) {
+    final content = child?.getMinIntrinsicWidth(height) ?? 0;
+    final used = usedWidth(double.infinity);
+    if (used == null) return content;
+    return _givesWay ? math.min(used, content) : used;
+  }
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
@@ -1151,21 +1163,6 @@ class RenderCssWidthBox extends RenderAligningShiftedBox
   @override
   double computeMaxIntrinsicHeight(double width) =>
       child?.getMaxIntrinsicHeight(usedWidth(width) ?? width) ?? 0;
-
-  // A fixed width is the box's own, whatever its content; one that follows
-  // its container (`width:600px; max-width:100%`) gives way down to what
-  // the content needs.
-  @override
-  double fittingWidth(double available) {
-    final used = usedWidth(available);
-    if (used != null &&
-        (used > available || used == usedWidth(double.infinity))) {
-      return used;
-    }
-    final child = this.child;
-    final needed = child == null ? 0.0 : htmlFittingWidth(child, available);
-    return used == null ? needed : math.min(used, needed);
-  }
 
   Size _size(BoxConstraints constraints, Size childSize) =>
       constraints.constrain(

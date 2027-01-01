@@ -4,11 +4,13 @@ import 'package:flutter/widgets.dart';
 
 import '../../config/html_image_request.dart';
 import '../../config/html_image_resolver.dart';
+import '../../config/html_render_config.dart' show HtmlOverflowStrategy;
 import '../../css/css_background_values.dart';
 import '../../css/css_length.dart';
 import '../../css/html_style.dart';
 import '../../css/text_background.dart';
 import '../../widget/controller/image_consent.dart';
+import '../../widget/fit_to_width.dart' show FitToWidthMinContentExempt;
 import '../css_background.dart';
 import '../css_border_decoration.dart';
 import '../css_border_radius.dart';
@@ -351,10 +353,22 @@ class BoxDecorator {
     final isTableCell = style.display == CssDisplay.tableCell;
     // A math function with a percentage (`calc(100% - 40px)`) in any of the
     // widths, or an inline box capped at a share of its line: CssWidthBox
-    // resolves all three against the containing block.
+    // resolves all three against the containing block. So does it for a box
+    // that follows its container (`width:600px; max-width:100%`) in a view
+    // that scales messages to fit, which does not scale them for that box.
+    final givesWay =
+        session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        staysInContainer(
+          style.maxWidth,
+          fontSize: fontSize,
+          rootFontSize: rootFontSize,
+        ) &&
+        style.width?.unit != CssLengthUnit.percent &&
+        (!inline || !(style.width?.isAuto ?? true));
     final calcSizing =
         !isTableCell &&
-        (style.width?.isCalc == true ||
+        (givesWay ||
+            style.width?.isCalc == true ||
             style.minWidth?.isCalc == true ||
             style.maxWidth?.isCalc == true ||
             (inline &&
@@ -375,19 +389,23 @@ class BoxDecorator {
         : declaredWidth + horizontalBoxExtra;
     final fixedBlockWidth =
         width != null && width > 0 && !inline && !fromContainingBlock;
-    session.noteFixedWidth(width);
     final declaredMaxWidth = calcSizing
         ? null
         : resolveAbsoluteLength(style.maxWidth, fontSize, rootFontSize);
     final maxWidth = declaredMaxWidth == null
         ? null
         : declaredMaxWidth + horizontalBoxExtra;
-    final declaredMinWidth = calcSizing
-        ? null
-        : resolveAbsoluteLength(style.minWidth, fontSize, rootFontSize);
-    final minWidth = declaredMinWidth == null
+    session.noteFixedWidth(width, style: style, cap: maxWidth);
+    final declaredMinWidth = resolveAbsoluteLength(
+      style.minWidth,
+      fontSize,
+      rootFontSize,
+    );
+    final leastWidth = declaredMinWidth == null
         ? null
         : declaredMinWidth + horizontalBoxExtra;
+    session.noteFixedWidth(leastWidth, style: style, isMinimum: true);
+    final minWidth = calcSizing ? null : leastWidth;
     final declaredHeight = resolveHeight(style.height, style);
     final height = declaredHeight == null
         ? null
@@ -538,6 +556,7 @@ class BoxDecorator {
         rootFontSize: rootFontSize,
         extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
         shrinkWrap: inline,
+        givesWay: givesWay,
         alignment: inline ? Alignment.topLeft : blockAlignment(style),
         overflowAlignment: inline ? null : _startAlignment(style),
         child: result,
@@ -603,24 +622,13 @@ class BoxDecorator {
     // within its containing block. A narrower parent constrains the space
     // available in the flow, but can still show the child's overflow.
     if (fixedBlockWidth) {
-      final extra = horizontalBoxExtra + (margin?.horizontal ?? 0);
-      var maxWidth = style.maxWidth;
-      // The box that follows its container on a phone (`width:600px;
-      // max-width:100%`) fits it with its padding, like one with a width of
-      // 100%, rather than scroll by it.
-      if (session.adaptiveOverflow &&
-          extra > 0 &&
-          maxWidth?.unit == CssLengthUnit.percent &&
-          maxWidth!.value >= 100) {
-        maxWidth = CssLength.tryParse('calc(100% - ${extra}px)');
-      }
       result = CssWidthBox(
         width: style.width,
         minWidth: style.minWidth,
-        maxWidth: maxWidth,
+        maxWidth: style.maxWidth,
         fontSize: fontSize,
         rootFontSize: rootFontSize,
-        extra: extra,
+        extra: horizontalBoxExtra + (margin?.horizontal ?? 0),
         alignment: blockAlignment(style),
         overflowAlignment: _startAlignment(style),
         child: result,
@@ -634,6 +642,12 @@ class BoxDecorator {
         heightFactor: 1.0,
         child: result,
       );
+    }
+    // What the author hides (a preheader) does not scale the message, nor
+    // does its own width.
+    if (session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
+        hidesEverything(style, fontSize, rootFontSize)) {
+      result = FitToWidthMinContentExempt(child: result);
     }
     if ((resolvedMargin?.left ?? 0) < 0 || (resolvedMargin?.right ?? 0) < 0) {
       result = NegativeHorizontalMargin(

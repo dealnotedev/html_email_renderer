@@ -92,6 +92,20 @@ void main() {
     expect(table.width, lessThanOrEqualTo(view.width + 0.5));
   });
 
+  testWidgets('horizontalScroll lays the message out for the width of the view '
+      'after a rotation', (tester) async {
+    for (final width in [700.0, 300.0, 500.0]) {
+      await _pump(
+        tester,
+        '<div style="text-align:right">End</div>',
+        const HtmlRenderConfig(overflow: HtmlOverflowStrategy.horizontalScroll),
+        width: width,
+      );
+      final view = tester.getRect(find.byType(HtmlEmailView));
+      expect(tester.getRect(_rich('End')).right, closeTo(view.right, 0.5));
+    }
+  });
+
   testWidgets('horizontalScroll pans across wide content', (tester) async {
     await _pump(
       tester,

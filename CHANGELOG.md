@@ -4,13 +4,11 @@
 
 Behavior changes:
 
-- Add `HtmlOverflowStrategy.adaptive` and make it the default. Messages reflow
-  to the width of the view, words and amounts in tables stay whole, and a
-  table, `<pre>` line, or fixed-width block that still does not fit scrolls
-  sideways on its own. A table's `min-width` gives way to the view, and
-  pictures in narrowed tables stay recognizable. Columns that do not fit start
-  outside the view: `HtmlRenderReport.wideContent` tells the host where to show
-  a hint. Set `HtmlOverflowStrategy.clip` for the previous behavior.
+- Make `HtmlOverflowStrategy.fitToWidth` the default. A message that does not
+  fit the view is shown whole and smaller, like in a mobile mail client,
+  instead of cut off at the right. Messages that fit look as before, except
+  that columns can share their width differently around buttons, whose labels
+  now wrap. Set `HtmlOverflowStrategy.clip` for the previous behavior.
 - Place blocks as browsers do: CSS `text-align` no longer moves fixed-width
   blocks, blocks with only a `max-width` start at the edge of their container,
   and `<center>` and `align` center blocks of any width.
@@ -26,6 +24,23 @@ Behavior changes:
 
 Fixes:
 
+- Scale a message under `HtmlOverflowStrategy.fitToWidth` only for what does
+  not fit. Cells with a `width` around the whole message, boxes with
+  `max-width: 100%` or `calc(100% - 20px)`, flex items that shrink, hidden
+  preview lines, lines that end in an ellipsis, and runs of invisible
+  characters no longer make it smaller, and columns that add up to more than
+  their table share its width.
+- Keep Chinese, Japanese, Korean, and Thai text at its size under
+  `fitToWidth`. A paragraph without spaces counted as one long word and could
+  halve the message.
+- Wrap the label of an `inline-block` link between its words under
+  `fitToWidth`, as browsers do, instead of making the message smaller.
+- Make a message smaller for the words of `table-layout: fixed` tables too
+  under `fitToWidth`. A button in a narrow column could break after every
+  letter. A word much wider than its column still breaks.
+- Show long messages that fit in parts under `fitToWidth` too, so
+  `HtmlEmailScrollView` and `SliverHtmlEmail` open them about as fast as under
+  `clip`.
 - Show the whole first line of Word and Outlook list items (negative
   `text-indent`), which lost its last characters.
 - Keep floated text and images visible when they reach below their block, and
@@ -35,10 +50,17 @@ Fixes:
   from `PageStorage`.
 - Keep content that is scrolled sideways from overwriting the scroll offset
   stored under the host's `PageStorageKey`.
+- Lay a message under `HtmlOverflowStrategy.horizontalScroll` out again for the
+  new width after a rotation. Its text stayed where the old width put it. A
+  table with `max-width: 100%` no longer makes the message pan.
+- Keep links tappable where a block with a fixed width shows past a narrower
+  cell, flex item, or other box around it.
 - Wrap Foundation for Emails menus and other inline-blocks in tables on narrow
   screens. The table around them could become as wide as their unwrapped
   content and cut off the message. A table whose cells are all
   `display: inline-block` is as wide as its content.
+- Show aligned tables with `float: none`, such as the social icons of MJML
+  templates, in their order. They floated and came out reversed.
 - Keep `inline-block` links around `display: block` pictures, such as rows of
   social icons and centered logos, as wide as their picture. Each one took a
   line of its own at the left.
@@ -64,7 +86,6 @@ Fixes:
   history.
 - Find signatures when a plain-text message is analyzed, and report its quotes
   as those of `HtmlQuoteDetector.plainText`.
-- Report content that does not fit in `HtmlRenderReport.wideContent`.
 
 Security and limits:
 

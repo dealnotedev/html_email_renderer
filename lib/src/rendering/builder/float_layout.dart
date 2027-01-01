@@ -417,21 +417,13 @@ class FloatLayout {
   /// wrapping around the floats beside it; unchanged when its text cannot
   /// be split (tab stops, a first-line or hanging `text-indent` that moves
   /// the lines, blank lines).
-  ///
-  /// With [scroller] a line that does not fit the flow scrolls on its own:
-  /// the paragraph while no float is beside it, and a run of lines that do
-  /// not wrap. Lines that wrap would break at other words in a scroller than
-  /// the runs were measured with.
-  static Widget wrappingParagraph(
-    Widget paragraph, {
-    Widget Function(Widget lines)? scroller,
-  }) {
+  static Widget wrappingParagraph(Widget paragraph) {
     // The one-line label of a paragraph with boxes of text stays around
     // its runs of lines.
     if (paragraph is Semantics &&
         paragraph.excludeSemantics &&
         paragraph.child != null) {
-      final wrapped = wrappingParagraph(paragraph.child!, scroller: scroller);
+      final wrapped = wrappingParagraph(paragraph.child!);
       return identical(wrapped, paragraph.child)
           ? paragraph
           : Semantics.fromProperties(
@@ -445,8 +437,6 @@ class FloatLayout {
     var inlineBoxes = false;
     var lineRelative = false;
     var shifted = false;
-    // Each run of lines that do not wrap is as wide as its longest line.
-    final unwrapped = node is ParagraphMinWidth && !node.wraps ? node : null;
     if (node is ParagraphMinWidth) node = node.child;
     if (node is SoftBreakSelection) {
       softBreaks = true;
@@ -476,58 +466,32 @@ class FloatLayout {
       node = node.child;
     }
     if (node is HtmlParagraphSemantics) node = node.child;
-    if (node is! Text) {
-      return scroller == null
-          ? paragraph
-          : FloatAvoider(child: scroller(paragraph));
-    }
-    final linesScroller = scroller == null || unwrapped == null
-        ? null
-        : _scrollerOfLines(scroller, unwrapped.preformatted);
+    if (node is! Text) return paragraph;
     return FloatWrapText(
-      paragraph: scroller?.call(paragraph) ?? paragraph,
+      paragraph: paragraph,
       text: node,
       trimsFinalBreak: finalBreak,
       wrapSegment:
-          softBreaks ||
-              inlineBoxes ||
-              lineRelative ||
-              shifted ||
-              finalBreak ||
-              linesScroller != null
+          softBreaks || inlineBoxes || lineRelative || shifted || finalBreak
           ? _segmentWrapper(
               softBreaks: softBreaks,
               inlineBoxes: inlineBoxes,
               lineRelative: lineRelative,
               shifted: shifted,
               finalBreak: finalBreak,
-              scroller: linesScroller,
             )
           : null,
     );
   }
 
-  static Widget Function(Widget lines) _scrollerOfLines(
-    Widget Function(Widget lines) scroller,
-    bool preformatted,
-  ) =>
-      (lines) => scroller(
-        ParagraphMinWidth(
-          wraps: false,
-          preformatted: preformatted,
-          child: lines,
-        ),
-      );
-
   /// Wraps a run of a paragraph's lines in the helpers the paragraph had,
-  /// in the same order. Static, so the closure captures only these.
+  /// in the same order. Static, so the closure captures only the flags.
   static Widget Function(Widget segment) _segmentWrapper({
     required bool softBreaks,
     required bool inlineBoxes,
     required bool lineRelative,
     required bool shifted,
     required bool finalBreak,
-    Widget Function(Widget lines)? scroller,
   }) => (segment) {
     var wrapped = shifted ? ShiftedTextOverlay(child: segment) : segment;
     // Only the run that holds the final break ends with one.
@@ -535,7 +499,7 @@ class FloatLayout {
     if (lineRelative) wrapped = CssLineRelativeBoxes(child: wrapped);
     if (inlineBoxes) wrapped = InlineBoxDecorations(child: wrapped);
     if (softBreaks) wrapped = SoftBreakSelection(child: wrapped);
-    return scroller?.call(wrapped) ?? wrapped;
+    return wrapped;
   };
 
   /// Flows [results] top to bottom into a float flow, collapsing the
@@ -653,16 +617,7 @@ class FloatLayout {
       if (paragraph != null) {
         placeContent();
         if (queued.isNotEmpty) floated = true;
-        // The line of a float met in text that wraps is found without a
-        // scroller around it.
-        out.add(
-          wrappingParagraph(
-            paragraph,
-            scroller: queued.isEmpty || containerStyle.preventsWrapping
-                ? paragraphs.scroller
-                : null,
-          ),
-        );
+        out.add(wrappingParagraph(paragraph));
         for (final float in queued) {
           out.add(floatItem(float, anchored: true));
         }

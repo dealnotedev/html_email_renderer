@@ -228,10 +228,12 @@ class AnchorHandler extends HtmlElementHandler {
       } else {
         // A pill button (icon + label). Shrink the run to its content so the
         // icon and label stay on one line instead of wrapping (icon over label)
-        // when the cell is narrow.
-        content = IntrinsicWidth(
-          child: context.builder.flow(children, context.style),
-        );
+        // when the cell is narrow. A view that scales messages to fit would
+        // scale all of this one for it: there the label wraps, as in browsers.
+        final label = context.builder.flow(children, context.style);
+        content = session.config.overflow == HtmlOverflowStrategy.fitToWidth
+            ? CssShrinkToFit(child: label)
+            : IntrinsicWidth(child: label);
       }
       // Blocks fill the width they are offered: a link without a width is
       // only as wide as its picture or text (a row of `display:block` icons).

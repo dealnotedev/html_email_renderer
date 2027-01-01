@@ -395,27 +395,6 @@ void main() {
     });
   });
 
-  testWidgets('a link drawn out of its box is tapped', (tester) async {
-    final taps = <String>[];
-    await pumpHtmlEmail(
-      tester,
-      '<p>x <span style="display:inline-block;width:30px">'
-      '<a href="https://example.com/" style="padding:12px;background:#eee">'
-      'Link</a></span></p>',
-      textScale: 2,
-      config: HtmlRenderConfig(
-        links: HtmlLinkCallbacks(onTap: (link) => taps.add(link.url)),
-      ),
-    );
-    final text = textRect(tester, 'Link');
-    for (var dx = -8.0; dx < text.width; dx += 8) {
-      await tester.tapAt(text.topLeft + Offset(dx, 6));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(taps, ['https://example.com/'], reason: '$dx');
-      taps.clear();
-    }
-  });
-
   testWidgets('a box of a fixed size takes another text size', (tester) async {
     // The box is a relayout boundary: its text would be laid out only after
     // the line asked for its baseline.

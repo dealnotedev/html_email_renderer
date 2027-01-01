@@ -16,6 +16,8 @@ Future<void> _pump(
   String html, {
   double width = 600,
   HtmlRenderConfig config = const HtmlRenderConfig(
+    // Tables wider than the view keep their size.
+    overflow: HtmlOverflowStrategy.clip,
     selection: HtmlSelectionConfig(enabled: false),
   ),
 }) => tester.pumpWidget(

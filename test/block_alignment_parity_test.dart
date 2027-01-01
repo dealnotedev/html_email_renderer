@@ -20,6 +20,8 @@ Future<List<Rect>> _boxes(WidgetTester tester, String html) async {
     tester,
     '<!DOCTYPE html><body style="margin:0">$html</body>',
     config: const HtmlRenderConfig(
+      // Blocks wider than the view keep their size.
+      overflow: HtmlOverflowStrategy.clip,
       selection: HtmlSelectionConfig(enabled: false),
     ),
   );

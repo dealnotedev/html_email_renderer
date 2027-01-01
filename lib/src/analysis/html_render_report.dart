@@ -25,8 +25,7 @@ enum HtmlRenderOutcome {
 
 /// Why a sliver laid out its message as a single chunk.
 enum HtmlSingleChunkReason {
-  /// The overflow strategy needs to measure the whole message, or the body
-  /// has a fixed width that does not fit the view and scrolls as a whole.
+  /// The overflow strategy needs to measure the whole message.
   overflow,
 
   /// Calculating the fallback side padding needs the laid-out content.
@@ -49,58 +48,6 @@ enum HtmlSingleChunkReason {
 
   /// Fewer than two pieces of content can be laid out separately.
   tooSmall,
-}
-
-/// What a piece of [HtmlRenderReport.wideContent] is.
-enum HtmlWideContentKind {
-  /// A table whose columns do not fit, even with every cell as narrow as
-  /// its longest word.
-  table,
-
-  /// Preformatted text: a `<pre>` or `white-space: pre` line.
-  preformatted,
-
-  /// Any other content: a block with a fixed width, a `nowrap` line, a row
-  /// of flex items.
-  block,
-}
-
-/// A piece of a message that is wider than the space it has
-/// ([HtmlRenderReport.wideContent]).
-@immutable
-class HtmlWideContent {
-  /// Describes content that needs [naturalWidth] px and has
-  /// [availableWidth] px.
-  const HtmlWideContent({
-    required this.kind,
-    required this.naturalWidth,
-    required this.availableWidth,
-  });
-
-  /// What the content is.
-  final HtmlWideContentKind kind;
-
-  /// The width the content needs to show whole, in logical pixels.
-  final double naturalWidth;
-
-  /// The width it has in the message.
-  final double availableWidth;
-
-  @override
-  bool operator ==(Object other) =>
-      other is HtmlWideContent &&
-      other.kind == kind &&
-      other.naturalWidth == naturalWidth &&
-      other.availableWidth == availableWidth;
-
-  @override
-  int get hashCode => Object.hash(kind, naturalWidth, availableWidth);
-
-  @override
-  String toString() =>
-      'HtmlWideContent(${kind.name}, '
-      '${naturalWidth.toStringAsFixed(1)} of '
-      '${availableWidth.toStringAsFixed(1)})';
 }
 
 /// Where the time of one message build went.
@@ -156,7 +103,6 @@ class HtmlRenderReport {
     this.layoutWidth,
     this.fitScale = 1,
     this.naturalWidth,
-    this.wideContent = const [],
     this.limitsApplied = const {},
     this.limitException,
     this.error,
@@ -187,30 +133,10 @@ class HtmlRenderReport {
 
   /// The width the content needs, under `HtmlOverflowStrategy.fitToWidth`
   /// and `HtmlOverflowStrategy.horizontalScroll`; null under
-  /// `HtmlOverflowStrategy.adaptive`, `HtmlOverflowStrategy.clip` and
-  /// `HtmlOverflowStrategy.scrollableBlocks`, which lay the message out at
-  /// the view's width: see [wideContent].
+  /// `HtmlOverflowStrategy.clip` and `HtmlOverflowStrategy.scrollableBlocks`,
+  /// which lay the message out at the view's width. Of a message that a sliver
+  /// shows in parts it is an estimate on the high side.
   final double? naturalWidth;
-
-  /// The content that is wider than the space it has, in document order, at
-  /// most [maxWideContent] pieces.
-  ///
-  /// Under `HtmlOverflowStrategy.adaptive` and
-  /// `HtmlOverflowStrategy.scrollableBlocks` these are the blocks that scroll
-  /// sideways on their own, and what the view still cuts off. Under
-  /// `HtmlOverflowStrategy.clip` it is what the view cuts off, and tables
-  /// narrowed until their words break: a host can offer the reader another
-  /// strategy when the list is not empty. Always empty under
-  /// `HtmlOverflowStrategy.fitToWidth` and
-  /// `HtmlOverflowStrategy.horizontalScroll`, which report [naturalWidth].
-  ///
-  /// A split sliver lays its chunks out as the reader reaches them, so the
-  /// list grows, and a new report follows, when one of them holds wide
-  /// content.
-  final List<HtmlWideContent> wideContent;
-
-  /// The most pieces [wideContent] holds.
-  static const int maxWideContent = 20;
 
   /// The content limits that changed the rendering:
   /// [HtmlContentLimit.domDepth] (nesting flattened while parsing),
@@ -264,7 +190,6 @@ class HtmlRenderReport {
       other.layoutWidth == layoutWidth &&
       other.fitScale == fitScale &&
       other.naturalWidth == naturalWidth &&
-      listEquals(other.wideContent, wideContent) &&
       setEquals(other.limitsApplied, limitsApplied) &&
       other.limitException == limitException &&
       other.error == error &&
@@ -283,7 +208,6 @@ class HtmlRenderReport {
     layoutWidth,
     fitScale,
     naturalWidth,
-    Object.hashAll(wideContent),
     Object.hashAllUnordered(limitsApplied),
     limitException,
     error,
@@ -303,7 +227,6 @@ class HtmlRenderReport {
       '${layoutWidth == null ? '' : ', width: $layoutWidth'}'
       '${fitScale == 1 ? '' : ', scale: ${fitScale.toStringAsFixed(3)}'}'
       '${naturalWidth == null ? '' : ', natural width: $naturalWidth'}'
-      '${wideContent.isEmpty ? '' : ', wide: $wideContent'}'
       '${limitsApplied.isEmpty ? '' : ', limits: ${limitsApplied.map((l) => l.name).join('+')}'}'
       '${error == null ? '' : ', error: ${error.runtimeType}'}'
       ', nodes: $nodeCount'

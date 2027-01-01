@@ -5,18 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/css_flex_values.dart';
 import '../../css/css_length.dart';
 import '../../css/css_values.dart' show CssSizingKeyword;
 import '../../css/html_style.dart';
-import '../../widget/html_ink_overflow.dart';
 import 'dry_baseline.dart';
-import 'fitting_width.dart';
 import 'inline_vertical_align.dart' show cssLastLineBaseline;
 import 'intrinsic_sizing.dart' show CssIntrinsicSizes;
 import 'vertical_align_box.dart';
-import 'wide_content.dart' show HtmlWideContentSource, htmlWideChildrenRect;
 
 /// The container properties of a [CssFlexBox]: its axis, wrapping,
 /// alignment and gaps.
@@ -36,7 +32,7 @@ class CssFlexSpec {
     this.textDirection,
     this.shrinkWrap = false,
     this.lineClamp,
-    this.adaptive = false,
+    this.givesWay = false,
   });
 
   /// `flex-direction`.
@@ -73,10 +69,10 @@ class CssFlexSpec {
   /// below its first [lineClamp] lines of text. Null for no clamp.
   final int? lineClamp;
 
-  /// Whether what is too wide inside the items scrolls on its own
-  /// (`HtmlOverflowStrategy.adaptive`): an item does not grow past the
-  /// container for it.
-  final bool adaptive;
+  /// Whether the container reports the width its items shrink to as its
+  /// min-content width, instead of their own widths: a view that scales
+  /// messages to fit does not scale them for items that give way.
+  final bool givesWay;
 
   @override
   bool operator ==(Object other) =>
@@ -93,7 +89,7 @@ class CssFlexSpec {
       other.textDirection == textDirection &&
       other.shrinkWrap == shrinkWrap &&
       other.lineClamp == lineClamp &&
-      other.adaptive == adaptive;
+      other.givesWay == givesWay;
 
   @override
   int get hashCode => Object.hash(
@@ -109,7 +105,7 @@ class CssFlexSpec {
     textDirection,
     shrinkWrap,
     lineClamp,
-    adaptive,
+    givesWay,
   );
 }
 
@@ -383,9 +379,7 @@ class _Layout {
 class RenderCssFlexBox extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, CssFlexParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, CssFlexParentData>,
-        HtmlAdaptiveBox
-    implements HtmlFittingWidth, HtmlWideContentSource {
+        RenderBoxContainerDefaultsMixin<RenderBox, CssFlexParentData> {
   /// Creates a flex container.
   RenderCssFlexBox({
     required this._spec,
@@ -448,15 +442,6 @@ class RenderCssFlexBox extends RenderBox
       child.parentData = CssFlexParentData();
     }
   }
-
-  @override
-  bool get adaptive => _spec.adaptive;
-
-  @override
-  HtmlWideContentKind get wideContentKind => HtmlWideContentKind.block;
-
-  @override
-  Rect? get wideContentRect => htmlWideChildrenRect(this);
 
   bool get _isColumn => _spec.direction.isColumn;
   bool get _multiLine => _spec.wrap != CssFlexWrap.nowrap;
@@ -811,12 +796,6 @@ class RenderCssFlexBox extends RenderBox
       // The automatic minimum size: the content's min-content width, no
       // larger than a definite width or the maximum width.
       var automatic = child.getMinIntrinsicWidth(double.infinity);
-      if (adaptive && width != null) {
-        final room = width - item.marginLeft - item.marginRight;
-        if (automatic > room && narrowsFor(automatic)) {
-          automatic = htmlFittingWidth(child, room);
-        }
-      }
       if (item.width != null) automatic = math.min(automatic, item.width!);
       if (item.maxWidth != null) {
         automatic = math.min(automatic, item.maxWidth!);
@@ -1314,6 +1293,20 @@ class RenderCssFlexBox extends RenderBox
       _resolveBox(item, null, null);
       double contribution;
       final fixed = item.width;
+      if (minimum && _spec.givesWay && !_isColumn) {
+        _mainSizesRow(item, null);
+        // A share of the row has no width of its own either.
+        final share =
+            (item.spec.basis?.hasPercentage ?? false) ||
+            (item.style.width?.hasPercentage ?? false);
+        contribution = item.spec.shrink > 0 || share
+            ? item.minMain
+            : item.hypothetical;
+        contribution += item.marginLeft + item.marginRight;
+        total += contribution;
+        widest = math.max(widest, contribution);
+        continue;
+      }
       if (fixed != null) {
         contribution = fixed;
       } else {
@@ -1341,60 +1334,6 @@ class RenderCssFlexBox extends RenderBox
   @override
   double computeMaxIntrinsicWidth(double height) =>
       _intrinsicWidth(minimum: false);
-
-  /// The width at which no item leaves the container: the items of a row
-  /// that does not wrap at the sizes they shrink to, else the widest item.
-  @override
-  double fittingWidth(double available) {
-    if (!available.isFinite) return getMinIntrinsicWidth(double.infinity);
-    final needed = _fittingWidth(available);
-    if (_isColumn || _multiLine || needed <= available + 0.01) return needed;
-    // The container scrolls and is laid out at that width. An item that gave
-    // up width for [available] and fits there takes it back: then every item
-    // keeps its own.
-    for (final item in _collectItems()) {
-      _resolveBox(item, available, null);
-      final own =
-          item.child.getMinIntrinsicWidth(double.infinity) +
-          item.marginLeft +
-          item.marginRight;
-      if (own > available && own <= needed) {
-        return math.max(needed, _fittingWidth(null));
-      }
-    }
-    return needed;
-  }
-
-  double _fittingWidth(double? available) {
-    final items = _collectItems();
-    var total = 0.0;
-    var widest = 0.0;
-    for (final item in items) {
-      _resolveBox(item, available, null);
-      final margins = item.marginLeft + item.marginRight;
-      final double least;
-      if (_isColumn) {
-        least = _clamp(
-          item.width ??
-              math.max(
-                item.edgesH,
-                htmlFittingWidth(item.child, available! - margins),
-              ),
-          item.minWidth,
-          item.maxWidth,
-        );
-      } else {
-        _mainSizesRow(item, available);
-        least = item.spec.shrink > 0 ? item.minMain : item.hypothetical;
-      }
-      total += least + margins;
-      widest = math.max(widest, least + margins);
-    }
-    if (_isColumn || _multiLine) return math.max(0, widest);
-    final gaps =
-        _gap(_spec.columnGap, available) * math.max(0, items.length - 1);
-    return math.max(0, total + gaps);
-  }
 
   double _intrinsicHeight(double width) => _dryLayout(
     width.isFinite ? BoxConstraints(maxWidth: width) : const BoxConstraints(),

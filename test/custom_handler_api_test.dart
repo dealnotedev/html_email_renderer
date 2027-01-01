@@ -10,6 +10,18 @@ import 'package:html/dom.dart' as dom;
 
 // The extension surface HtmlRenderContext offers custom element handlers.
 
+/// `<x-throw>`: fails to build.
+class _ThrowingHandler extends HtmlElementHandler {
+  const _ThrowingHandler();
+
+  @override
+  Set<String> get tags => const {'x-throw'};
+
+  @override
+  List<HtmlBuildResult> build(dom.Element element, HtmlRenderContext context) =>
+      throw StateError('x-throw');
+}
+
 /// `<x-text>`: its text as a link span made with linkRecognizer.
 class _TextLinkHandler extends HtmlElementHandler {
   const _TextLinkHandler();
@@ -234,6 +246,38 @@ void main() {
     final alpha = tester.getRect(find.text('Alpha'));
     final bravo = tester.getRect(find.text('Bravo'));
     expect(bravo.top - alpha.bottom, closeTo(30, 0.5));
+  });
+
+  testWidgets('a handler that throws leaves no table open in the build', (
+    tester,
+  ) async {
+    late HtmlTreeBuilder builder;
+    await tester.pumpWidget(
+      Builder(
+        builder: (context) {
+          const config = HtmlRenderConfig(handlers: [_ThrowingHandler()]);
+          final parsed = HtmlEmailParser().parse(
+            '<table width="100%" style="table-layout:fixed"><tr>'
+            '<td><x-throw></x-throw></td></tr></table>',
+          );
+          final rootStyle = HtmlStyle(fontSize: config.baseFontSize);
+          builder = HtmlTreeBuilder(
+            config: config,
+            buildContext: context,
+            rootStyle: rootStyle,
+            resolver: StyleResolver(
+              stylesheet: parsed.stylesheet,
+              rootStyle: rootStyle,
+              availableWidth: 400,
+            ),
+          );
+          expect(() => builder.buildRoot(parsed.root), throwsStateError);
+          return const SizedBox();
+        },
+      ),
+    );
+    expect(builder.session.inFixedLayout, isNull);
+    expect(builder.boxDepth, 0);
   });
 
   testWidgets('custom link gestures do not keep the tree builder alive', (

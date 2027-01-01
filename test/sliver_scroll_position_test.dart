@@ -518,6 +518,8 @@ void main() {
       );
       String text(RenderParagraph box) => box.text.toPlainText();
       double top(RenderParagraph box) => box.localToGlobal(Offset.zero).dy;
+      double bottom(RenderParagraph box) =>
+          box.localToGlobal(box.size.bottomLeft(Offset.zero)).dy;
       for (final offset in const [1374.0, 2685.0, 4433.0, 7055.0]) {
         await _scrollTo(tester, controller, offset);
         // Starts at a text that tells nothing.
@@ -535,7 +537,7 @@ void main() {
           for (final box in tester.renderObjectList<RenderParagraph>(
             find.byType(RichText),
           ))
-            if (top(box) + box.size.height > 1 && top(box) < 200) text(box),
+            if (bottom(box) > 1 && top(box) < 200) text(box),
         ];
         final before = onScreen();
         expect(before.join(), contains('Paragraph'));
@@ -1461,7 +1463,6 @@ void main() {
     });
 
     for (final overflow in const [
-      HtmlOverflowStrategy.adaptive,
       HtmlOverflowStrategy.horizontalScroll,
       HtmlOverflowStrategy.scrollableBlocks,
     ]) {

@@ -19,6 +19,9 @@ Future<double> _messageWidth(WidgetTester tester, String inner) async {
                   '<table width="600" cellpadding="0" cellspacing="0"><tr><td>'
                   '<ul><li>$inner</li></ul></td></tr></table></td></tr>'
                   '</table>',
+              config: const HtmlRenderConfig(
+                overflow: HtmlOverflowStrategy.clip,
+              ),
             ),
           ),
         ),

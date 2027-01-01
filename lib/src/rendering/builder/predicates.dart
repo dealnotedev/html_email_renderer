@@ -79,6 +79,27 @@ double borderExtent(CssBorders? borders, bool horizontal) {
       : width(borders.top) + width(borders.bottom);
 }
 
+/// Whether nothing in a box with [style] shows, whatever it holds: it is
+/// transparent, or cut down to nothing (the preview line of a newsletter).
+/// In a box with `visibility:hidden` a part can be visible again.
+bool hidesEverything(HtmlStyle style, double fontSize, double rootFontSize) {
+  if (style.opacity == 0) return true;
+  // A table and its cells grow with what they hold.
+  if (style.overflowHidden != true ||
+      style.display == CssDisplay.table ||
+      style.display == CssDisplay.tableCell) {
+    return false;
+  }
+  double? px(CssLength? length) =>
+      resolveAbsoluteLength(length, fontSize, rootFontSize);
+  // A minimum above zero shows the box again.
+  bool isNothing(CssLength? size, CssLength? most, CssLength? least) =>
+      ((px(size) ?? 1) <= 0 || (px(most) ?? 1) <= 0) &&
+      (least == null || least.isAuto || (px(least) ?? 1) <= 0);
+  return isNothing(style.height, style.maxHeight, style.minHeight) ||
+      isNothing(style.width, style.maxWidth, style.minWidth);
+}
+
 /// Whether [span] contributes text or replaced/boxed inline content.
 ///
 /// A nested tree made solely from empty [TextSpan]s is just formatting
@@ -121,6 +142,26 @@ double? resolveAbsoluteLength(
     return null;
   }
   return length.resolve(fontSize: fontSize, rootFontSize: rootFontSize);
+}
+
+/// Whether a box with the `max-width` [length] is never wider than its
+/// container: `100%`, `calc(100% - 20px)`, `min(100%, 600px)`.
+bool staysInContainer(
+  CssLength? length, {
+  required double fontSize,
+  required double rootFontSize,
+}) {
+  if (length == null || !length.hasPercentage) return false;
+  if (length.unit == CssLengthUnit.percent) return length.value <= 100;
+  bool fits(double container) =>
+      (length.resolve(
+            fontSize: fontSize,
+            rootFontSize: rootFontSize,
+            percentBase: container,
+          ) ??
+          double.infinity) <=
+      container;
+  return fits(0) && fits(10000);
 }
 
 /// The percentage sides of [edges] as fractions of the containing width

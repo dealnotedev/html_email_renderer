@@ -32,7 +32,6 @@ import '../preparation/prepare_html_email.dart';
 import '../preparation/prewarmed_cascade.dart';
 import '../rendering/builder/fragment_registry.dart';
 import '../rendering/builder/root_chunks.dart';
-import '../rendering/layout/wide_content.dart';
 import '../rendering/builder/render_diagnostics.dart';
 import '../rendering/layout/layout_nesting.dart' show layoutNestingExceeded;
 import '../rendering/fragment_targets.dart';
@@ -91,8 +90,8 @@ enum HtmlSliverKeepAlive {
 /// very long message opens as fast as its first screen. Every line, image
 /// and box sits where `HtmlEmailView` would put it, at any width, and the
 /// total extent is the same. Messages that cannot be split (floats or
-/// positioned boxes, an `overflow` other than adaptive or clip, negative
-/// margins, a body or wrapper of a fixed width that does not fit, a
+/// positioned boxes, an `overflow` that scrolls, content that may not fit
+/// the width under `HtmlOverflowStrategy.fitToWidth`, negative margins, a
 /// selector budget that ran out, fallback gutters that need the laid-out
 /// text to decide) are one chunk built exactly like `HtmlEmailView`.
 /// Fallback gutters the stylesheet decides alone are sliver padding around
@@ -711,9 +710,6 @@ class _Plan {
   final findModels = <int, List<String>>{};
   final modelMismatches = <int>{};
 
-  /// The wide content of the chunks laid out so far, with the layout
-  /// ([RenderHtmlInkOverflowScope.layoutGeneration]) it was read from.
-  final wideContent = <int, (int, List<HtmlWideContent>)>{};
   List<int>? focusCandidates;
   bool prefetched = false;
 
@@ -780,7 +776,6 @@ class _Plan {
     // Old values still guide lazy scroll seeks. Only fresh measurements
     // can contribute to a reported exact size.
     _measuredAtWidth.clear();
-    wideContent.clear();
   }
 
   /// The sum of [extents] and of the weights of their chunks (each plus
@@ -1209,33 +1204,6 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     }
   }
 
-  /// The wide content of the chunks laid out so far, for
-  /// [HtmlRenderReport.wideContent].
-  List<HtmlWideContent> _wideContent() {
-    if (!htmlLaysOutAtViewWidth(widget.config.overflow)) return const [];
-    final plan = _plan;
-    if (plan == null || plan.builder == null) {
-      final root = findRoot;
-      return root == null ? const [] : htmlWideContentOf(root);
-    }
-    // Read once per layout of a chunk; a chunk that scrolled away keeps
-    // what it had.
-    final known = plan.wideContent;
-    _views.forEach((index, view) {
-      final scope = view.inkScope;
-      if (scope == null || !scope.hasSize) return;
-      final generation = scope.layoutGeneration;
-      if (known[index]?.$1 == generation) return;
-      known[index] = (generation, htmlWideContentOf(scope));
-    });
-    final indexes = known.keys.toList()..sort();
-    return List.unmodifiable(
-      [
-        for (final index in indexes) ...known[index]!.$2,
-      ].take(HtmlRenderReport.maxWideContent),
-    );
-  }
-
   void _reportRender(double width, Size? size) {
     final callback = widget.config.onRenderReport;
     final diagnostics = _diagnostics;
@@ -1244,7 +1212,6 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     final report = diagnostics.report(
       contentSize: size,
       layoutWidth: width,
-      wideContent: _wideContent(),
       images: _engine.images.recorder.report,
     );
     if (report == _lastRenderReport) return;
@@ -2313,7 +2280,8 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
     // around the chunks; gutters that need the laid-out text (a side the
     // estimate leaves open) need the whole message, as the view lays it
     // out.
-    final gutters = !htmlSplitsUnder(config.overflow)
+    final splits = htmlSplitsUnder(config.overflow);
+    final gutters = !splits
         ? null
         : config.fallbackHorizontalPadding > 0
         ? _gutters(document, reach.width)
@@ -2334,7 +2302,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       _dropPlan();
       content = _singleChunk(
         context,
-        htmlSplitsUnder(config.overflow)
+        splits
             ? HtmlSingleChunkReason.fallbackPadding
             : HtmlSingleChunkReason.overflow,
       );
@@ -2562,6 +2530,7 @@ class _SliverHtmlEmailState extends State<SliverHtmlEmail>
       chunkCount: chunks.length,
       singleChunkReason: chunks.reason,
     );
+    if (chunks.neededWidth case final needed?) _diagnostics?.fit(1, needed);
     final builder = chunks.chunked
         ? (HtmlRootChunkBuilder(chunks, session.tree.session)
             ..onLeafBuilt = _leafBuilt)

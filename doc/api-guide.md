@@ -40,8 +40,7 @@ message view at a time, and dispose it with the owner.
 - Use `captureImageTiles()` for image export or print. The controller disposes
   each tile after the awaited callback. For small captures,
   `captureImages()` returns images the caller owns and must dispose. A capture
-  is as wide as the view: columns that a wide table scrolls to are not in the
-  image. To export a message whole, show it with
+  is as wide as the view. To export a message whole, keep
   `HtmlOverflowStrategy.fitToWidth`, and lower `fitToWidthMinScale` when its
   content is more than twice as wide as the view.
 
@@ -156,9 +155,8 @@ bounded built-in remote font transport is available on native platforms.
 | `colorMode: HtmlEmailColorMode.original` | Uses the light media query and preserves author colors. |
 | `colorMode: HtmlEmailColorMode.dark` | Requests dark author styles and otherwise adapts message colors while preserving image pixels. |
 | `brightness`, `darkBackgroundColor` | Match the host theme and dark canvas. Pass the app theme brightness when it differs from platform brightness. |
-| `overflow: HtmlOverflowStrategy.adaptive` | The default. Reflows the message to the width of the view and keeps words and numbers whole. A table, `<pre>` line, or fixed-width block that still does not fit scrolls sideways on its own. |
-| `overflow: HtmlOverflowStrategy.clip` | Reflows the same way, breaks words in tables that are too wide, and clips what does not fit. |
-| `overflow: HtmlOverflowStrategy.fitToWidth` | Scales the whole message down after responsive styles apply. `fitToWidthMinScale` controls the readability floor. A sliver lays the message out as one chunk. |
+| `overflow: HtmlOverflowStrategy.fitToWidth` | The default. Lays the message out at the width of the view and, when something in it still does not fit, scales the whole message down. `fitToWidthMinScale` controls the readability floor. |
+| `overflow: HtmlOverflowStrategy.clip` | Lays the message out the same way, breaks words in tables that are too wide, and clips what does not fit. |
 | `overflow: HtmlOverflowStrategy.horizontalScroll`, `scrollableBlocks` | Keep authored widths and pan the whole message, or each wide block. |
 | `fallbackHorizontalPadding` | Adds padding to sides without an authored text gutter. The default is zero. |
 | `selection`, `accessibility`, `localizations` | Configure selection controls, keyboard behavior, motion preferences, and localized message UI. |
@@ -168,12 +166,12 @@ Flutter's `GlobalWidgetsLocalizations.delegate` for localized selection menus.
 Use `HtmlSelectionConfig(enabled: false)` to disable selection. A host
 `PageView` around the message gets horizontal touch swipes only then.
 
-Under `adaptive`, a box with a fixed width and `max-width: 100%` fits the view
-together with its padding, and a table grows up to the width of the view for a
-line that does not wrap before that line scrolls. The sliver views build a
-message inside a body or wrapper with a fixed width that does not fit as one
-piece, so a very long one opens more slowly than under `clip`, about three times
-for 150 KB. Scrolling stays smooth.
+Under `fitToWidth`, the sliver views build a long message in parts when its
+styles alone tell that it fits. A message with a table or block that is wider
+than the view, `table-layout: fixed`, cells with a `rowspan`, flex rows, grids,
+form controls, or elements of your own `handlers` is laid out as a whole before
+it is shown, as its scale depends on all of it.
+Images narrow with the view and do not scale the message.
 
 Text follows the system text size from `MediaQuery.textScalerOf`. CSS lengths
 such as padding, margins, and widths keep their size. An image in a line of
@@ -193,9 +191,7 @@ messages that may benefit from host-owned spacing. Pass the render width and
 matching config to layout-aware analysis.
 
 `onRenderReport` reports layout timings, content limits, image and color
-decisions, and sliver chunk counts. `HtmlRenderReport.wideContent` lists the
-tables, preformatted text, and blocks that are wider than their space, with
-their natural and available widths. `HtmlMemoryBudget` tunes retained sliver
+decisions, and sliver chunk counts. `HtmlMemoryBudget` tunes retained sliver
 chunks. `HtmlImageLoading` configures image loading and memory use.
 
 For custom elements, implement `HtmlElementHandler` and register it through

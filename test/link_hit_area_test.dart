@@ -133,6 +133,45 @@ void main() {
     );
   }
 
+  for (final (mode, overflow, zoom) in [
+    ('clip', HtmlOverflowStrategy.clip, null),
+    ('fit to width', HtmlOverflowStrategy.fitToWidth, null),
+    ('horizontal scroll', HtmlOverflowStrategy.horizontalScroll, null),
+    ('zoom', HtmlOverflowStrategy.clip, const HtmlZoomConfig()),
+  ]) {
+    testWidgets('a link in a block wider than the box around it is hit where '
+        'it shows ($mode)', (tester) async {
+      const url = 'https://example.com/wide';
+      const wide =
+          '<div style="width:60px"><div style="width:300px">'
+          '<a href="$url" style="display:block;line-height:20px">Wide link</a>'
+          '</div></div>';
+      for (final html in const [
+        '<table cellpadding="0" cellspacing="0"><tr><td>$wide</td></tr>'
+            '</table>',
+        '<div style="display:flex"><div style="width:80px">$wide</div></div>',
+        '<div style="position:relative;width:80px">$wide</div>',
+        '<blockquote style="margin:0">$wide</blockquote>',
+      ]) {
+        await _pump(tester, html, overflow: overflow, zoom: zoom);
+        final top = _glyphs(tester, 'Wide link').center.dy;
+        expect(await _tapAt(tester, 30, top), url, reason: html);
+        expect(await _tapAt(tester, 280, top), url, reason: html);
+        expect(await _tapAt(tester, 320, top), isNull, reason: html);
+        // What is drawn over it takes the tap.
+        await _pump(
+          tester,
+          '<div style="position:relative">$html<div style="position:absolute;'
+          'top:0;left:150px;width:100px;line-height:20px">On top of it</div>'
+          '</div>',
+          overflow: overflow,
+          zoom: zoom,
+        );
+        expect(await _tapAt(tester, 160, top), isNull, reason: html);
+      }
+    });
+  }
+
   testWidgets('a link painted over block overflow receives the tap', (
     tester,
   ) async {

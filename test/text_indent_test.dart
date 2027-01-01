@@ -494,48 +494,40 @@ void main() {
     testWidgets('the overhang of a paragraph that scrolls sideways is painted '
         'and tapped', (tester) async {
       final tapped = <String>[];
-      // A long word may need a scroller; the first text fits, the second
-      // one does not.
-      for (final text in ['${'x' * 18} y', '${'x' * 40} y']) {
-        for (final rtl in [false, true]) {
-          tapped.clear();
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Align(
-                alignment: Alignment.topLeft,
-                child: SizedBox(
-                  width: 400,
-                  child: HtmlEmailView(
-                    html:
-                        '<div dir="${rtl ? 'rtl' : 'ltr'}"><p style="margin:'
-                        '0 80px;text-indent:-56px;font-size:14px;'
-                        'white-space:nowrap">'
-                        '<a href="https://a.example/" style="color:#ff0000;'
-                        'text-decoration:none">12</a> $text</p></div>',
-                    config: HtmlRenderConfig(
-                      links: HtmlLinkCallbacks(
-                        onTap: (link) => tapped.add(link.url),
-                      ),
+      // The first text fits, the second one does not.
+      for (final text in ['x y', '${'x' * 40} y']) {
+        tapped.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 400,
+                child: HtmlEmailView(
+                  html:
+                      '<p style="margin:0 80px;text-indent:-56px;'
+                      'font-size:14px;white-space:nowrap">'
+                      '<a href="https://a.example/" style="color:#ff0000;'
+                      'text-decoration:none">12</a> $text</p>',
+                  config: HtmlRenderConfig(
+                    overflow: HtmlOverflowStrategy.scrollableBlocks,
+                    links: HtmlLinkCallbacks(
+                      onTap: (link) => tapped.add(link.url),
                     ),
                   ),
                 ),
               ),
             ),
-          );
-          await tester.pumpAndSettle();
-          final reason = '$text, rtl: $rtl';
-          final ink = (await paintedInk(tester, [_red])).single;
-          expect(ink, isNotNull, reason: reason);
-          expect(
-            rtl ? 400 - ink!.right : ink!.left,
-            closeTo(24, 0.34),
-            reason: reason,
-          );
-          expect(ink.width, closeTo(28, 0.67), reason: reason);
-          await tester.tapAt(ink.center);
-          await tester.pump(const Duration(seconds: 1));
-          expect(tapped, ['https://a.example/'], reason: reason);
-        }
+          ),
+        );
+        await tester.pumpAndSettle();
+        final ink = (await paintedInk(tester, [_red])).single;
+        expect(ink, isNotNull, reason: text);
+        expect(ink!.left, closeTo(24, 0.34), reason: text);
+        expect(ink.width, closeTo(28, 0.67), reason: text);
+        await tester.tapAt(ink.center);
+        await tester.pump(const Duration(seconds: 1));
+        expect(tapped, ['https://a.example/'], reason: text);
       }
     });
 

@@ -33,7 +33,7 @@ import '../builder/float_layout.dart' show FloatColumnResult;
 import '../html_build_result.dart';
 import '../html_link_info.dart';
 import '../html_render_context.dart';
-import '../layout/fitting_width.dart' show CssMinContentBox;
+import '../layout/intrinsic_sizing.dart' show CssMinContentBox;
 import '../layout/float_flow.dart';
 import '../layout/inline_text_scale.dart';
 import '../layout/inline_vertical_align.dart';

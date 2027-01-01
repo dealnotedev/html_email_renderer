@@ -1,7 +1,11 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:html_email_renderer/html_email_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html_email_renderer/src/rendering/layout/css_table/render_css_table.dart';
+import 'package:html_email_renderer/src/widget/fit_to_width.dart';
 
 Future<void> _pump(
   WidgetTester tester,
@@ -56,6 +60,25 @@ void main() {
     // Laid out at its natural 600, then scaled to paint within the 300 viewport.
     expect(_local(tester), closeTo(600, 2));
     expect(_painted(tester), closeTo(300, 2));
+  });
+
+  testWidgets('is the default of every view', (tester) async {
+    for (final view in [
+      SingleChildScrollView(child: HtmlEmailView(html: _fixed(600))),
+      HtmlEmailScrollView(html: _fixed(600)),
+      CustomScrollView(slivers: [SliverHtmlEmail(html: _fixed(600))]),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 400, child: view),
+          ),
+        ),
+      );
+      expect(_local(tester), closeTo(600, 2), reason: '$view');
+      expect(_painted(tester), closeTo(400, 2), reason: '$view');
+    }
   });
 
   testWidgets('fitToWidth leaves content that already fits at scale 1', (
@@ -114,6 +137,181 @@ void main() {
     // layout is 600px. It must be laid out at 600 and painted at 300.
     expect(_local(tester), closeTo(600, 2));
     expect(_painted(tester), closeTo(300, 2));
+  });
+
+  group('the scale follows what does not fit, not what is declared:', () {
+    Future<double> widthOf(
+      WidgetTester tester,
+      String html, {
+      double host = 375,
+    }) async {
+      await _pump(tester, html, host: host, fit: true);
+      expect(tester.takeException(), isNull);
+      return tester
+          .renderObject<RenderFitToWidth>(find.byType(FitToWidth))
+          .naturalWidth;
+    }
+
+    const text =
+        '<p>A paragraph of ordinary words that wraps at any width the reader '
+        'has.</p>';
+
+    final blank = '&zwnj;&nbsp;' * 60;
+
+    // Chrome at 375px shows every one of these at scale 1, or cuts off what
+    // shows nothing.
+    for (final (name, html) in [
+      (
+        'a cell with a width around the message',
+        '<table width="100%"><tr><td align="center"><table><tr>'
+            '<td width="700">$text</td></tr></table></td></tr></table>',
+      ),
+      (
+        'such a cell between two gutters',
+        '<table><tr><td width="20"></td><td width="560">$text</td>'
+            '<td width="20"></td></tr></table>',
+      ),
+      (
+        'an icon beside a wide column',
+        '<table><tr><td width="40">*</td><td width="520">$text</td></tr>'
+            '</table>',
+      ),
+      (
+        'a table that follows its container',
+        '<table style="width:600px;max-width:100%"><tr><td>$text</td></tr>'
+            '</table>',
+      ),
+      (
+        'a box that follows its container',
+        '<div style="width:600px;max-width:100%">$text</div>',
+      ),
+      (
+        'a box with a smaller max-width',
+        '<div style="width:600px;max-width:300px">$text</div>',
+      ),
+      (
+        'a fixed table layout of narrow words',
+        '<table width="100%" style="table-layout:fixed"><tr><td>$text</td>'
+            '</tr></table>',
+      ),
+      (
+        'a preview line hidden by max-height',
+        '<div style="max-height:0;overflow:hidden;white-space:nowrap">'
+            'Preview of the newsletter that nobody sees $blank</div>$text',
+      ),
+      (
+        'a preview line hidden by opacity',
+        '<div style="opacity:0;white-space:nowrap">Preview of the newsletter '
+            'that nobody sees $blank</div>$text',
+      ),
+      ('a run of characters that show nothing', '<p>Text $blank end</p>'),
+      (
+        'a line of no-break spaces',
+        '<div style="white-space:nowrap">$blank</div>$text',
+      ),
+      (
+        'a long token that may break',
+        '<p style="word-wrap:break-word">0193a7c2f4b84c6e9d1f5a7b3c8e2d4f0193'
+            'a7c2f4b84c6e9d1f5a7b3c8e2d4f</p>',
+      ),
+      (
+        'a word with soft hyphens',
+        '<p style="font-size:30px">Donau&shy;dampf&shy;schiff&shy;fahrts&shy;'
+            'gesell&shy;schaft</p>',
+      ),
+      (
+        'a flex row whose items shrink',
+        '<div style="display:flex"><div style="width:300px">One</div>'
+            '<div style="width:300px">Two</div></div>',
+      ),
+    ]) {
+      testWidgets('$name reflows', (tester) async {
+        expect(await widthOf(tester, html), lessThanOrEqualTo(375.5));
+      });
+    }
+
+    testWidgets('columns share the width of their table', (tester) async {
+      // Chrome: 640px. The cells add up to 3 * 220.
+      const cell = '<td width="200" style="padding:0 10px">$text</td>';
+      expect(
+        await widthOf(
+          tester,
+          '<table width="640" cellpadding="0" cellspacing="0"><tr><td '
+          'style="padding:0 20px"><table width="600" cellpadding="0" '
+          'cellspacing="0"><tr>$cell$cell$cell</tr></table></td></tr></table>',
+        ),
+        closeTo(640, 1),
+      );
+    });
+
+    testWidgets('a word in a fixed table layout is not broken', (tester) async {
+      // The markup of a common newsletter editor: an outer table with a fixed
+      // layout, two products beside each other, buttons with a large padding.
+      const product =
+          '<td><table width="210"><tr><td>Name</td></tr><tr><td '
+          'align="center"><a href="https://example.com/" style="display:'
+          'inline-block;padding:10px 55px;background:#f60">Subscribe</a>'
+          '</td></tr></table></td>';
+      const html =
+          '<table width="100%" cellspacing="0" cellpadding="0" style="table-'
+          'layout:fixed"><tr><td><table width="100%"><tr>$product$product'
+          '</tr></table></td></tr></table>';
+      expect(await widthOf(tester, html, host: 320), greaterThan(400));
+      for (final paragraph in tester.renderObjectList<RenderParagraph>(
+        find.textContaining('Subscribe', findRichText: true),
+      )) {
+        expect(
+          paragraph.getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 9),
+          ),
+          hasLength(1),
+        );
+      }
+      expect(
+        tester.getRect(find.byType(HtmlEmailView)).right,
+        greaterThanOrEqualTo(
+          tester
+                  .getRect(
+                    find.textContaining('Subscribe', findRichText: true).last,
+                  )
+                  .right -
+              0.5,
+        ),
+      );
+    });
+
+    testWidgets('the columns of a fixed table layout hold their words', (
+      tester,
+    ) async {
+      // Three equal columns, the widest word in the last one.
+      final word = await widthOf(
+        tester,
+        '<table cellpadding="0" cellspacing="0"><tr><td>Extraordinarily'
+        '</td></tr></table>',
+        host: 100,
+      );
+      expect(
+        await widthOf(
+          tester,
+          '<table width="100%" cellpadding="0" cellspacing="0" '
+          'style="table-layout:fixed"><tr><td>Extraordinarily</td>'
+          '<td>Extraordinary</td><td>Extraordinarily</td></tr></table>',
+          host: 375,
+        ),
+        closeTo(math.max(375, word * 3), 1),
+      );
+      // A `min-width` of the cells counts as little as in browsers.
+      expect(
+        await widthOf(
+          tester,
+          '<table width="100%" cellpadding="0" cellspacing="0" '
+          'style="table-layout:fixed"><tr>'
+          '${'<td width="12.5%" style="min-width:68px">a</td>' * 6}'
+          '</tr></table>',
+        ),
+        lessThanOrEqualTo(375.5),
+      );
+    });
   });
 
   const pixel =

@@ -1,7 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:html/dom.dart' as dom;
 
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/css_length.dart';
 import '../../css/css_values.dart' show CssSizingKeyword, CssValues;
 import '../../css/html_style.dart';
@@ -92,21 +91,7 @@ class TreeWalk {
             after: canvasEdge(insideBottom),
           )
         : withVerticalMargins(content, top: insideTop, bottom: insideBottom);
-    var box = session.boxes.decorate(content, style, verticalMargins: false);
-    // A body with a fixed width scrolls like any other block.
-    final width = resolveAbsoluteLength(
-      style.width,
-      style.resolvedFontSize,
-      rootFontSize,
-    );
-    if (session.adaptiveOverflow && width != null) {
-      box = HtmlBlockScroller.adaptive(
-        message: session.messageEpoch,
-        kind: HtmlWideContentKind.block,
-        textDirection: style.textDirection,
-        child: box,
-      );
-    }
+    final box = session.boxes.decorate(content, style, verticalMargins: false);
     final root = session.positions.closeRoot(
       withVerticalMargins(box, top: outsideTop, bottom: outsideBottom),
     );
@@ -263,6 +248,9 @@ class TreeWalk {
     if (node is dom.Element) {
       final style = resolvedStyle ?? session.resolver.resolve(node, inherited);
       if (style.display == CssDisplay.none) return const [];
+      if (!_hidden && _hides(style)) {
+        return _buildHidden(node, style, formattingRoot);
+      }
       final ctx = session.contexts.withStyle(
         node,
         style,
@@ -270,11 +258,12 @@ class TreeWalk {
       );
       // Fragment targets record what they were rendered as.
       final fragments = session.fragmentTargets?..enter(node);
-      // HtmlOverflowStrategy.adaptive and scrollableBlocks: wide blocks
-      // scroll alone, inside the semantics around them.
-      final scrolls = session.adaptiveOverflow || session.scrollableBlocks;
+      // HtmlOverflowStrategy.scrollableBlocks: wide blocks scroll alone,
+      // inside the semantics around them.
       List<HtmlBuildResult> scrolled(List<HtmlBuildResult> results) =>
-          scrolls ? wrapScrollableBlocks(node, ctx, results) : results;
+          session.scrollableBlocks
+          ? wrapScrollableBlocks(node, ctx, results)
+          : results;
       final annotated = session.accessibility.needsAnnotation(node, style);
       final built = annotated
           ? session.accessibility.build(
@@ -287,6 +276,42 @@ class TreeWalk {
       return annotated ? built : scrolled(built);
     }
     return const [];
+  }
+
+  /// Whether the content of an element that shows none of it is being built.
+  bool _hidden = false;
+
+  /// Whether nothing in an element with [style] shows.
+  bool _hides(HtmlStyle style) =>
+      style.display != null &&
+      style.display != CssDisplay.inline &&
+      hidesEverything(
+        style,
+        style.resolvedFontSize,
+        session.rootStyle.resolvedFontSize,
+      );
+
+  /// Builds an [element] that shows nothing (the preview line of a
+  /// newsletter): a width declared in it does not scale the message. Apart
+  /// from [buildNode], whose stack frame every level of the document takes.
+  List<HtmlBuildResult> _buildHidden(
+    dom.Element element,
+    HtmlStyle style,
+    bool formattingRoot,
+  ) {
+    final declared = session.maxDeclaredFixedWidth;
+    _hidden = true;
+    try {
+      return buildNode(
+        element,
+        style,
+        resolvedStyle: style,
+        formattingRoot: formattingRoot,
+      );
+    } finally {
+      _hidden = false;
+      session.maxDeclaredFixedWidth = declared;
+    }
   }
 
   /// Builds [element] through its registered handler, or by its display.

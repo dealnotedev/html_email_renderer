@@ -27,6 +27,7 @@ class FitToWidth extends SingleChildRenderObjectWidget {
     this.textScaleFactor = 1,
     this.scaleDown = true,
     this.viewportWidth,
+    this.fitsFrom = double.infinity,
     this.onLayout,
     required Widget super.child,
   });
@@ -49,6 +50,10 @@ class FitToWidth extends SingleChildRenderObjectWidget {
   /// horizontal scroll view). Null uses the incoming maximum width.
   final double? viewportWidth;
 
+  /// A width from which on the content is known to fit. Unless [onLayout]
+  /// asks for its width, it is then laid out without being measured.
+  final double fitsFrom;
+
   /// Called after each layout (never for intrinsic or dry layouts) with
   /// the paint scale and the width the content needs.
   final FitToWidthLayoutCallback? onLayout;
@@ -57,6 +62,7 @@ class FitToWidth extends SingleChildRenderObjectWidget {
   RenderObject createRenderObject(BuildContext context) =>
       RenderFitToWidth(declaredWidthHint, minScale, scaleDown, viewportWidth)
         ..textScaleFactor = textScaleFactor
+        ..fitsFrom = fitsFrom
         ..onLayout = onLayout;
 
   @override
@@ -67,6 +73,7 @@ class FitToWidth extends SingleChildRenderObjectWidget {
       ..textScaleFactor = textScaleFactor
       ..scaleDown = scaleDown
       ..viewportWidth = viewportWidth
+      ..fitsFrom = fitsFrom
       ..onLayout = onLayout;
   }
 }
@@ -118,6 +125,21 @@ class RenderFitToWidth extends RenderProxyBox {
     _viewportWidth = value;
     markNeedsLayout();
   }
+
+  double _fitsFrom = double.infinity;
+
+  /// See [FitToWidth.fitsFrom].
+  set fitsFrom(double value) {
+    if (value == _fitsFrom) return;
+    _fitsFrom = value;
+    markNeedsLayout();
+  }
+
+  bool _isSureToFit(double available) =>
+      _scaleDown &&
+      onLayout == null &&
+      available.isFinite &&
+      available >= _fitsFrom;
 
   double _scale = 1.0;
 
@@ -183,7 +205,9 @@ class RenderFitToWidth extends RenderProxyBox {
         );
 
   ({double width, double scale}) _fit(RenderBox child, double available) {
-    if (!available.isFinite) return (width: available, scale: 1);
+    if (!available.isFinite || _isSureToFit(available)) {
+      return (width: available, scale: 1);
+    }
     final required = _requiredWidth(child);
     if (!_scaleDown) {
       return (width: math.max(available, required), scale: 1);
@@ -244,6 +268,13 @@ class RenderFitToWidth extends RenderProxyBox {
       return;
     }
     final available = _available(constraints);
+    if (_isSureToFit(available)) {
+      _scale = 1;
+      child.layout(constraints, parentUsesSize: true);
+      size = constraints.constrain(child.size);
+      _naturalWidth = _fitsFrom;
+      return;
+    }
     final fit = _fit(child, available);
     _scale = fit.scale;
     if (!_scaleDown) {
@@ -401,9 +432,9 @@ class RenderFitToWidth extends RenderProxyBox {
   }
 }
 
-/// Excludes [child] from the minimum intrinsic width that [FitToWidth] scales
-/// by, for content that shrinks to any width on its own (for example a
-/// scale-down placeholder of a blocked image).
+/// Excludes [child] from the width that [FitToWidth] scales by: content that
+/// shrinks to any width on its own (a scale-down placeholder of a blocked
+/// image), or that shows nothing (a hidden preview line).
 class FitToWidthMinContentExempt extends SingleChildRenderObjectWidget {
   const FitToWidthMinContentExempt({super.key, required Widget super.child});
 
@@ -429,11 +460,13 @@ class _RenderMinContentExempt extends RenderProxyBox {
 /// [root]'s coordinates, honouring paint transforms and clips.
 ///
 /// Non-wrapping paragraphs count their full line width, which may exceed
-/// their box. Offstage and fully transparent subtrees are skipped.
+/// their box. Offstage and fully transparent subtrees are skipped, and those
+/// of a [FitToWidthMinContentExempt].
 double measurePaintedRight(RenderBox root) {
   var right = root.hasSize ? root.size.width : 0.0;
   void visit(RenderObject node, Matrix4 transform, Rect? clip) {
     if (node is RenderOffstage && node.offstage ||
+        node is _RenderMinContentExempt ||
         node is RenderOpacity && node.opacity == 0) {
       return;
     }

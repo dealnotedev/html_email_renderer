@@ -3,15 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../css/html_style.dart' show CssTextIndent;
 import '../html_build_result.dart' show InlineSpacerSpan;
 import '../text_wrapping.dart';
-import 'fitting_width.dart';
 import 'inline_advances.dart';
 import 'inline_box_fragments.dart' show lineBreaksAfter;
 import 'inline_text_indent.dart' show resolveTextIndent;
-import 'wide_content.dart' show HtmlWideContentSource;
 
 /// Measures alternate break opportunities for min-content only. Inline boxes
 /// keep their own intrinsic widths and the visible paragraph uses the engine's
@@ -22,7 +19,6 @@ class ParagraphMinWidth extends SingleChildRenderObjectWidget {
     this.breaks = const [],
     bool? wraps,
     this.indent,
-    this.preformatted = false,
     super.child,
   }) : wraps = wraps ?? breaks.length > 0;
 
@@ -41,10 +37,6 @@ class ParagraphMinWidth extends SingleChildRenderObjectWidget {
   /// the start edge), as in Chrome.
   final CssTextIndent? indent;
 
-  /// Whether the text is preformatted (`white-space: pre`), for
-  /// `HtmlRenderReport.wideContent`.
-  final bool preformatted;
-
   /// How many text layouts min-content measurements made (for tests that
   /// bound the work: one per measured paragraph).
   @visibleForTesting
@@ -57,21 +49,18 @@ class ParagraphMinWidth extends SingleChildRenderObjectWidget {
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderParagraphMinWidth(breaks, wraps, indent)
-        ..preformatted = preformatted;
+      _RenderParagraphMinWidth(breaks, wraps, indent);
 
   @override
   void updateRenderObject(BuildContext context, RenderObject renderObject) {
     (renderObject as _RenderParagraphMinWidth)
       ..breaks = breaks
       ..wraps = wraps
-      ..indent = indent
-      ..preformatted = preformatted;
+      ..indent = indent;
   }
 }
 
-class _RenderParagraphMinWidth extends RenderProxyBox
-    implements HtmlFittingWidth, HtmlWideContentSource {
+class _RenderParagraphMinWidth extends RenderProxyBox {
   _RenderParagraphMinWidth(this._breaks, this._wraps, this._indent);
 
   List<int> _breaks;
@@ -112,28 +101,6 @@ class _RenderParagraphMinWidth extends RenderProxyBox
     TextBaseline baseline,
   ) => child?.getDryBaseline(constraints, baseline);
 
-  /// See [ParagraphMinWidth.preformatted].
-  bool preformatted = false;
-
-  @override
-  HtmlWideContentKind get wideContentKind => preformatted
-      ? HtmlWideContentKind.preformatted
-      : HtmlWideContentKind.block;
-
-  /// A line that does not wrap is as wide as its text.
-  @override
-  Rect? get wideContentRect {
-    final paragraph = _wraps ? null : _paragraph;
-    if (paragraph == null || paragraph.overflow != TextOverflow.visible) {
-      return null;
-    }
-    final width = getMinIntrinsicWidth(double.infinity);
-    if (width <= size.width + 0.5) return null;
-    return paragraph.textDirection == TextDirection.rtl
-        ? Rect.fromLTRB(size.width - width, 0, size.width, size.height)
-        : Offset.zero & Size(width, size.height);
-  }
-
   /// The paragraph, or null when the child is something else.
   RenderParagraph? get _paragraph {
     // Text.rich adds a mouse region under a SelectionArea.
@@ -151,12 +118,7 @@ class _RenderParagraphMinWidth extends RenderProxyBox
     if (!_wraps) return computeMaxIntrinsicWidth(height);
     final paragraph = _paragraph;
     if (paragraph == null) return super.computeMinIntrinsicWidth(height);
-    final width = _measuredMinWidth(
-      paragraph,
-      _breaks,
-      _indent,
-      (box) => box.getMinIntrinsicWidth(double.infinity),
-    );
+    final width = _measuredMinWidth(paragraph, _breaks, _indent);
     // The first word adds up advances, without their kerning: with its
     // indentation it is not wider than the text.
     return _indent == null
@@ -203,20 +165,6 @@ class _RenderParagraphMinWidth extends RenderProxyBox
       painter.dispose();
     }
   }
-
-  @override
-  double fittingWidth(double available) {
-    final own = getMinIntrinsicWidth(double.infinity);
-    final paragraph = _wraps ? _paragraph : null;
-    if (paragraph == null) return own;
-    return htmlParagraphFittingWidth(
-      paragraph,
-      own,
-      available,
-      breaks: _breaks,
-      indent: _indent,
-    );
-  }
 }
 
 /// The inline boxes of [paragraph], each as wide as [boxWidth] says, for a
@@ -242,15 +190,16 @@ List<PlaceholderDimensions> _boxDimensions(
 }
 
 /// The min-content width of [paragraph] with the extra break opportunities
-/// [breaks] and the first word moved by [indent], each inline box as wide
-/// as [boxWidth] says.
+/// [breaks] and the first word moved by [indent].
 double _measuredMinWidth(
   RenderParagraph paragraph,
   List<int> breaks,
   CssTextIndent? indent,
-  double Function(RenderBox box) boxWidth,
 ) {
-  final dimensions = _boxDimensions(paragraph, boxWidth);
+  final dimensions = _boxDimensions(
+    paragraph,
+    (box) => box.getMinIntrinsicWidth(double.infinity),
+  );
   // The engine uses zero-width spaces for line layout but may still
   // include the whole word in minIntrinsicWidth. The segments the
   // opted-in breaks isolate are measured here from cluster advances and
@@ -300,63 +249,6 @@ double _measuredMinWidth(
   } finally {
     painter.dispose();
   }
-}
-
-/// [htmlFittingWidth] of [paragraph], whose min-content width is [own]: long
-/// link-like tokens may break, and other long tokens that are not words or
-/// numbers when the paragraph does not fit [available] otherwise. [breaks]
-/// are the paragraph's own extra break opportunities, [indent] its
-/// `text-indent`.
-double htmlParagraphFittingWidth(
-  RenderParagraph paragraph,
-  double own,
-  double available, {
-  List<int> breaks = const [],
-  CssTextIndent? indent,
-}) {
-  final text = paragraph.text;
-  if (!paragraph.softWrap || text is! TextSpan) return own;
-  final tokens = longTokenBreaks(text, linksOnly: own <= available);
-  final boxes = <RenderBox, double>{};
-  var narrower = tokens.isNotEmpty;
-  paragraph.visitChildren((child) {
-    final box = child as RenderBox;
-    final width = _inlineFittingWidth(box, available);
-    boxes[box] = width;
-    narrower |= width < box.getMinIntrinsicWidth(double.infinity);
-  });
-  if (!narrower) return own;
-  return math.min(
-    own,
-    _measuredMinWidth(
-      paragraph,
-      mergeBreaks(breaks, tokens),
-      indent,
-      (box) => boxes[box]!,
-    ),
-  );
-}
-
-/// [htmlFittingWidth] of [box], a child of a paragraph: Flutter's box that
-/// draws the content of a `WidgetSpan` enlarged by the text scale, whose
-/// content is measured in its own pixels.
-double _inlineFittingWidth(RenderBox box, double available) {
-  // `RichText` wraps each inline box to mark its place for screen readers.
-  if (box is RenderSemanticsAnnotations) box = box.child ?? box;
-  // A pattern, not `is`: the mixin is no subtype of RenderBox.
-  final child = switch (box as RenderObject) {
-    RenderObjectWithChildMixin<RenderBox>(:final child) => child,
-    _ => null,
-  };
-  if (child != null) {
-    final transform = Matrix4.identity();
-    box.applyPaintTransform(child, transform);
-    final scale = transform.entry(0, 0);
-    if (scale > 0 && scale.isFinite && scale != 1) {
-      return htmlFittingWidth(child, available / scale) * scale;
-    }
-  }
-  return htmlFittingWidth(box, available);
 }
 
 /// The segments of [text] that the break [offsets] isolate (between two
@@ -528,54 +420,149 @@ TextSpan _blank(TextSpan root, List<int> ranges) {
   return visit(root) as TextSpan;
 }
 
-/// Tokens at least this long that look like links are breakable for the
-/// fit-to-width and adaptive measurements (see [longTokenBreaks]).
+/// Tokens at least this long may be breakable for the fit-to-width
+/// measurement (see [fitBreaks]).
 const longTokenMinLength = 20;
+
+/// The characters of such a token that stay on a line: a column beside wide
+/// ones does not show it letter by letter.
+const longTokenPieceLength = 6;
 
 final _token = RegExp('[^\\s\\u00a0]{$longTokenMinLength,}');
 final _linkLike = RegExp(r'://|^www\.|[/?=&#%]');
 
-// Letters with the punctuation around them, or a number: these are read as
-// they are, however long.
-final _wordOrNumber = RegExp(
-  r'''^(?:[\p{L}\p{M}\p{Pd}\p{Pi}\p{Pf}\p{Ps}\p{Pe}.,:;!?'"]+'''
-  r'''|[\p{N}\p{Sc}\p{Pd}\p{Ps}\p{Pe}.,:'+%]+)$''',
-  unicode: true,
-);
+/// Whether the token of [text] from [start] to [end] is a long one that looks
+/// like a link (a URL, a tracking link, a long query string).
+bool isLongLinkToken(String text, int start, int end) =>
+    end - start >= longTokenMinLength &&
+    _linkLike.hasMatch(text.substring(start, end));
 
-/// Whether [token] may break anywhere when it does not fit: a long one that
-/// is a link or, without [linksOnly], neither a word nor a number (a hash,
-/// an identifier, an email address).
-bool isBreakableToken(String token, {bool linksOnly = false}) =>
-    token.length >= longTokenMinLength &&
-    (_linkLike.hasMatch(token) || !linksOnly && !_wordOrNumber.hasMatch(token));
+/// Whether the character [unit] shows nothing: a no-break space, a joiner.
+/// Newsletters pad the preview line of an inbox with long runs of them.
+bool isInvisibleUnit(int unit) => switch (unit) {
+  0x00a0 || 0x00ad || 0x034f || 0x061c || 0x180e || 0x2007 || 0x202f => true,
+  0xfeff => true,
+  _ => unit >= 0x200b && unit <= 0x200f || unit >= 0x2060 && unit <= 0x2064,
+};
 
-/// Min-content break offsets inside long link-like tokens of [text] (URLs,
-/// tracking links, long query strings): every cluster boundary of such a
-/// token, as `overflow-wrap: break-word` measures it. Without [linksOnly]
-/// the other tokens of [isBreakableToken] count too.
+/// How many characters that show nothing ([isInvisibleUnit]) still keep the
+/// words around them together: one or two no-break spaces do.
+const maxJoiningUnits = 3;
+
+/// Whether a line may break between the characters [last] and [unit] although
+/// no space is there: next to an ideograph, a kana, a Hangul syllable or an
+/// emoji. The text engine breaks such a line when it paints, but measures a
+/// run of them as one word.
+bool breaksInWord(int last, int unit) {
+  if (last < 0x2e80 && unit < 0x2e80) return false;
+  // Halves of a character, what joins emoji, the padding of an inline box
+  // (it stays with the text in it), forms of full width.
+  if (_joins(unit) || last == 0x200d || last == _filler || last >= 0xff00) {
+    return false;
+  }
+  if (_opening.contains(last) || _staying.contains(unit)) return false;
+  return unit >= 0x2e80 || _isLetterOrDigit(unit);
+}
+
+bool _joins(int unit) =>
+    unit == 0x200d ||
+    unit >= 0xdc00 && unit <= 0xdfff ||
+    unit >= 0xfe00 && unit <= 0xfe0f ||
+    unit == _filler ||
+    unit >= 0xff00;
+
+/// What the plain text of a paragraph has for characters that are not the
+/// document's own.
+final int _filler = selectionFiller.codeUnitAt(0);
+
+bool _isLetterOrDigit(int unit) =>
+    unit >= 0x30 && unit <= 0x39 ||
+    unit >= 0x41 && unit <= 0x5a ||
+    unit >= 0x61 && unit <= 0x7a;
+
+/// Brackets that no line ends with.
+final Set<int> _opening = '〈《「『【〔〖〘〚〝'.codeUnits.toSet();
+
+/// Characters that no line starts with.
+final Set<int> _staying =
+    ('、。〉》」』】〕〗〙〛〜〞々〻・ー゛゜ゝゞヽヾ'
+            'ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ')
+        .codeUnits
+        .toSet();
+
+/// Whether [unit] is of a script written without spaces between its words,
+/// whose line breaks need a dictionary: Thai, Lao, Burmese, Khmer.
+bool isUnspacedScript(int unit) =>
+    unit >= 0x0e00 && unit <= 0x0eff ||
+    unit >= 0x1000 && unit <= 0x109f ||
+    unit >= 0x1780 && unit <= 0x17ff;
+
+/// How long a word of an [isUnspacedScript] is taken to be, at most.
+const unspacedWordLength = 10;
+
+/// Where the paragraph [text] may also break when a view that scales messages
+/// to fit asks how narrow it gets: nothing it shows is worth scaling the
+/// message for there.
+///
+/// That is between pieces of a long link-like token, which
+/// `overflow-wrap: break-word` breaks (Apple Mail's default), and with
+/// [breaksWords] (the author's `overflow-wrap`) of any long token; after a
+/// soft hyphen; in a run of characters that show nothing; and, unless the
+/// author [keepsWords] whole, in text without spaces ([breaksInWord]).
+/// Without [breaksTokens] the tokens stay whole.
 ///
 /// Offsets count code units with one unit per [WidgetSpan], the scheme of
 /// [ParagraphWrap.minContentBreaks].
-List<int> longTokenBreaks(TextSpan text, {bool linksOnly = true}) {
+List<int> fitBreaks(
+  TextSpan text, {
+  bool breaksWords = false,
+  bool breaksTokens = true,
+  bool keepsWords = false,
+}) {
   final plain = text.toPlainText(
     includeSemanticsLabels: false,
     includePlaceholders: true,
   );
-  if (plain.length < longTokenMinLength) return const [];
-  final breaks = <int>[];
-  for (final match in _token.allMatches(plain)) {
-    final token = match.group(0)!;
-    if (!isBreakableToken(token, linksOnly: linksOnly)) continue;
-    var offset = match.start;
-    var first = true;
-    for (final cluster in token.characters) {
-      if (!first) breaks.add(offset);
-      first = false;
-      offset += cluster.length;
+  final breaks = <int>{};
+  if (breaksTokens && plain.length >= longTokenMinLength) {
+    for (final match in _token.allMatches(plain)) {
+      final token = match.group(0)!;
+      if (!breaksWords && !_linkLike.hasMatch(token)) continue;
+      var offset = match.start;
+      var index = 0;
+      for (final cluster in token.characters) {
+        if (index > 0 && index % longTokenPieceLength == 0) breaks.add(offset);
+        index++;
+        offset += cluster.length;
+      }
     }
   }
-  return breaks;
+  var invisible = 0;
+  var last = 0;
+  var unspaced = 0;
+  for (var i = 0; i <= plain.length; i++) {
+    final unit = i < plain.length ? plain.codeUnitAt(i) : 0;
+    unspaced = isUnspacedScript(unit) ? unspaced + 1 : 0;
+    // One of three neighbours is between two clusters.
+    if (!keepsWords && breaksInWord(last, unit) ||
+        unspaced >= unspacedWordLength - 2) {
+      if (i > 0 && i < plain.length) breaks.add(i);
+      if (unspaced == unspacedWordLength) unspaced = 0;
+    }
+    last = unit;
+    if (isInvisibleUnit(unit)) {
+      invisible++;
+      if (unit == 0x00ad && i + 1 < plain.length) breaks.add(i + 1);
+      continue;
+    }
+    if (invisible > maxJoiningUnits) {
+      for (var at = i - invisible; at <= i; at++) {
+        if (at > 0 && at < plain.length) breaks.add(at);
+      }
+    }
+    invisible = 0;
+  }
+  return breaks.isEmpty ? const [] : (breaks.toList()..sort());
 }
 
 /// The sorted union of two sorted break lists.

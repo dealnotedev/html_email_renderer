@@ -1,23 +1,21 @@
 import 'package:flutter/widgets.dart';
 
 import '../../accessibility/paragraph_semantics.dart';
-import '../../analysis/html_render_report.dart' show HtmlWideContentKind;
 import '../../config/html_render_config.dart' show HtmlOverflowStrategy;
 import '../../css/html_style.dart';
 import '../html_build_result.dart';
 import '../../css/css_length.dart';
-import '../layout/block_overflow_scroll.dart';
 import '../layout/inline_box_fragments.dart';
 import '../layout/inline_text_indent.dart';
 import '../layout/inline_text_scale.dart';
 import '../layout/inline_vertical_align.dart';
-import '../link_detector.dart' show stripInvisibleBreaks;
 import '../link_gestures.dart';
 import '../layout/paragraph_min_width.dart';
 import '../layout/final_line_break_trim.dart';
 import '../layout/shifted_text.dart';
 import '../layout/tab_stops.dart';
 import '../text_wrapping.dart';
+import '../../widget/fit_to_width.dart' show FitToWidthMinContentExempt;
 import 'build_session.dart';
 import 'predicates.dart';
 import 'text_style_application.dart';
@@ -78,108 +76,8 @@ class ParagraphAssembler {
     return paragraph;
   }
 
-  /// Whether the paragraph built last may hold a line that cannot be broken
-  /// and does not fit a phone ([_mayBeWide]).
-  bool _wide = false;
-
-  /// [paragraph], the one [build] returned last, scrolling on its own when
-  /// a line of it does not fit (`HtmlOverflowStrategy.adaptive`): a `<pre>`
-  /// or `nowrap` line, a `nowrap` run, a large word. Unchanged when all its
-  /// lines are sure to fit.
-  Widget scrollable(Widget paragraph) => scroller?.call(paragraph) ?? paragraph;
-
-  /// What [scrollable] puts around the paragraph [build] returned last (or
-  /// a run of its lines beside floats); null when all its lines are sure to
-  /// fit.
-  Widget Function(Widget lines)? get scroller {
-    if (!_wide) return null;
-    final message = session.messageEpoch;
-    final preformatted = _preformatted;
-    final textDirection = containerStyle.textDirection;
-    return (lines) => HtmlBlockScroller.adaptive(
-      message: message,
-      kind: preformatted
-          ? HtmlWideContentKind.preformatted
-          : HtmlWideContentKind.block,
-      yields: preformatted,
-      textDirection: textDirection,
-      child: lines,
-    );
-  }
-
-  bool get _preformatted => containerStyle.whiteSpace == CssWhiteSpace.pre;
-
-  /// Whether a line of [span] may be wider than [_narrowestLine]: a run
-  /// without a break opportunity, or with [wraps] false a whole line. An
-  /// estimate from the number of characters and their font size, on the
-  /// high side: a scroller around a paragraph that fits changes nothing.
-  static bool _mayBeWide(
-    InlineSpan span,
-    double fontSize,
-    TextScaler scaler, {
-    required bool wraps,
-  }) {
-    final run = StringBuffer();
-    var width = 0.0;
-    // Long tokens such as URLs break in a paragraph that wraps.
-    bool endsWide() {
-      final wide =
-          width > _narrowestLine &&
-          !(wraps && isBreakableToken(run.toString()));
-      width = 0;
-      run.clear();
-      return wide;
-    }
-
-    bool add(String text, double fontSize) {
-      final advance = scaler.scale(fontSize) * _wideAdvance;
-      for (var i = 0; i < text.length; i++) {
-        final unit = text.codeUnitAt(i);
-        final breaks = switch (unit) {
-          0x0a => true,
-          0x20 || 0x09 || 0x2d || 0x200b => wraps,
-          // Ideographs break anywhere.
-          _ => wraps && unit >= 0x2e80,
-        };
-        if (breaks) {
-          if (endsWide()) return true;
-        } else {
-          width += advance;
-          if (wraps) run.writeCharCode(unit);
-        }
-      }
-      return false;
-    }
-
-    bool visit(InlineSpan span, double fontSize) {
-      if (span is TextFragmentSpan) {
-        if (wraps && endsWide()) return true;
-        width += span.label.length * scaler.scale(fontSize) * _wideAdvance;
-        return wraps && endsWide();
-      }
-      if (span is! TextSpan) {
-        // Boxes in a line that does not wrap (a row of inline-block links)
-        // add up, whatever their widths.
-        return !wraps || endsWide() || isTextFragmentBox(span);
-      }
-      // Text that breaks anywhere is never too wide.
-      if (span is WrappingTextSpan && span.wrapping != null) return endsWide();
-      final size = span.style?.fontSize ?? fontSize;
-      if (span.text case final text? when add(text, size)) return true;
-      return span.children?.any((child) => visit(child, size)) ?? false;
-    }
-
-    return visit(span, fontSize) || endsWide();
-  }
-
-  /// The narrowest line worth a scroller, and the advance [_mayBeWide]
-  /// takes for a character, in em.
-  static const double _narrowestLine = 160;
-  static const double _wideAdvance = 0.65;
-
   Widget? _build(List<InlineResult> buffer) {
     final preserveWs = preserveWhitespace;
-    _wide = false;
     // Generic inline elements are represented by nested TextSpans. An empty
     // formatting node such as `<em></em>` therefore still reaches this
     // buffer even though it has no text or replaced content. If it precedes
@@ -319,20 +217,6 @@ class ParagraphAssembler {
     final wrapping = containerStyle.preventsWrapping
         ? null
         : ParagraphWrap(source);
-    // Text the author cuts off is not brought back, and a line of no-break
-    // spaces (which keeps other clients from narrowing a newsletter) shows
-    // nothing.
-    _wide =
-        session.adaptiveOverflow &&
-        containerStyle.overflowHidden != true &&
-        lineClamp == null &&
-        stripInvisibleBreaks(plain).trim().isNotEmpty &&
-        _mayBeWide(
-          source,
-          containerStyle.resolvedFontSize,
-          session.textScaler,
-          wraps: !containerStyle.preventsWrapping,
-        );
     Widget paragraph = Text.rich(
       wrapping?.text ?? source,
       textWidthBasis: textWidthBasis,
@@ -417,14 +301,21 @@ class ParagraphAssembler {
       paragraph = SoftBreakSelection(child: paragraph);
     }
     var minContentBreaks = wrapping?.minContentBreaks ?? const <int>[];
-    if (session.config.overflow == HtmlOverflowStrategy.fitToWidth &&
-        wrapping != null) {
-      // Measure long link-like tokens as `overflow-wrap: break-word`
-      // (Apple Mail's default) for the fit decision; the engine already
-      // breaks an overlong word when it paints.
+    final fits = session.config.overflow == HtmlOverflowStrategy.fitToWidth;
+    if (fits && wrapping != null) {
+      // The engine already breaks an overlong word when it paints. The label
+      // of a button wraps between its words only.
       minContentBreaks = mergeBreaks(
-        minContentBreaks,
-        longTokenBreaks(wrapping.text),
+        session.inButton ? const [] : minContentBreaks,
+        fitBreaks(
+          wrapping.text,
+          breaksTokens: !session.inButton,
+          breaksWords:
+              containerStyle.overflowWrap == CssOverflowWrap.breakWord ||
+              containerStyle.overflowWrap == CssOverflowWrap.anywhere ||
+              containerStyle.wordBreak == CssWordBreak.breakWord,
+          keepsWords: containerStyle.wordBreak == CssWordBreak.keepAll,
+        ),
       );
     }
     // With one line (`-webkit-line-clamp:1`) the text engine reports the
@@ -441,9 +332,14 @@ class ParagraphAssembler {
         breaks: minContentBreaks,
         wraps: !containerStyle.preventsWrapping,
         indent: countsIndent ? indent : null,
-        preformatted: _preformatted,
         child: paragraph,
       );
+    }
+    // A line that shows nothing does not scale the message, nor does one the
+    // author cuts off at the end of its box.
+    if (fits &&
+        (_isCutOff || !hasInlineWidget && _showsNothing(meaningful, plain))) {
+      paragraph = FitToWidthMinContentExempt(child: paragraph);
     }
     if (breakCount > 1) {
       paragraph = _withBlankLines(
@@ -472,6 +368,33 @@ class ParagraphAssembler {
         ? SizedBox(height: 0, child: paragraph)
         : paragraph;
   }
+
+  /// Whether the author cuts a line that does not fit off at the end of its
+  /// box, in a box that does not grow with the line.
+  bool get _isCutOff =>
+      containerStyle.overflowHidden == true &&
+      session.inFixedLayout != false &&
+      (containerStyle.textOverflow == 'ellipsis' ||
+          containerStyle.preventsWrapping && session.inFixedLayout == true) &&
+      containerStyle.float == null &&
+      containerStyle.display != CssDisplay.inlineBlock;
+
+  /// Whether the paragraph of [spans] with the text [plain] shows nothing. A
+  /// few no-break spaces still hold a column open. Hidden text copies as
+  /// fillers, unlike a part of it that is visible again.
+  bool _showsNothing(List<InlineResult> spans, String plain) {
+    if (containerStyle.visibilityHidden != true) {
+      return plain.length > 3 && !plain.codeUnits.any(_showsInk);
+    }
+    return !spans.any(
+      (result) => withoutSelectionFillers(
+        result.span.toPlainText(includeSemanticsLabels: false),
+      ).codeUnits.any(_showsInk),
+    );
+  }
+
+  static bool _showsInk(int unit) =>
+      unit > 0x20 && unit != 0x85 && !isInvisibleUnit(unit);
 
   /// Whether a run of [span] has a font size of its own above zero.
   static bool _showsText(InlineSpan span, double inherited) {
